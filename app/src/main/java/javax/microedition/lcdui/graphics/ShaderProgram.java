@@ -53,7 +53,7 @@ public class ShaderProgram {
 					return;
 				}
 			}
-			ContextHolder.getActivity().toast(R.string.msg_error_loading_shader);
+			ContextHolder.getHost().toast(R.string.msg_error_loading_shader);
 		}
 		String vertexCode = ContextHolder.getAssetAsString(VERTEX);
 		String fragmentCode = ContextHolder.getAssetAsString(FRAGMENT);

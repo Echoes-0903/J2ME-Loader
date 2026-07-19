@@ -56,7 +56,7 @@ public class RunnableEvent extends Event {
 	public void enterQueue() {
 		if (++queued > 50 && EventQueue.isImmediate()) {
 			EventQueue.setImmediate(false);
-			ContextHolder.getActivity().toast(R.string.msg_immediate_mode_disabled);
+			ContextHolder.getHost().toast(R.string.msg_immediate_mode_disabled);
 		}
 	}
 

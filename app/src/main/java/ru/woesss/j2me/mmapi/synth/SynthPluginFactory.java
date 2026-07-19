@@ -49,7 +49,7 @@ public class SynthPluginFactory {
 			Log.w(TAG, "create TSF plugin failed", e);
 		}
 		if (plugins.isEmpty()) {
-			ContextHolder.getActivity().toast(R.string.msg_unsupported_soundbank);
+			ContextHolder.getHost().toast(R.string.msg_unsupported_soundbank);
 			plugins.add(new MIDIDevicePlugin());
 		}
 	}
