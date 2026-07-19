@@ -95,6 +95,16 @@ public class List extends Screen implements Choice {
 		}
 	}
 
+	/** Returns the immutable Choice type supplied at construction. */
+	public int getListType() {
+		return listType;
+	}
+
+	/** Dispatches the configured implicit-selection command. */
+	public void fireSelectCommand() {
+		fireCommandAction(selectCommand);
+	}
+
 	@Override
 	public int append(String stringPart, Image imagePart) {
 		if (stringPart == null) {
