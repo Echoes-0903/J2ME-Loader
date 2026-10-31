@@ -39,6 +39,33 @@ runtime.dispatchUiAction(LcdUiAction.command(state.getScreenId(), commandId));
 runtime.dispatchUiAction(LcdUiAction.setText(state.getScreenId(), itemId, text));
 ```
 
+## Native 16 KiB dependencies (since 1.8.2-external-output.9-lan.6)
+
+MidiDriver v1.21 Java/JNI/Sonivox sources are vendored in the shared `app` source
+tree and built by the existing native build. The pinned commit and source hashes
+are recorded in `app/src/main/cpp/mididriver/README.ponyemu.md`. Sonivox remains
+statically linked into `libmidi.so`, with the original OpenSL ES backend and JNI
+API. No external MidiDriver AAR or Oboe dependency is used.
+
+All CameraX modules use 1.4.2. Its arm64 image-processing and surface utility
+libraries support 16 KiB ELF alignment. CI checks our built AAR and every AAR in
+the resolved release runtime classpath using `collectReleaseRuntimeAars` and
+`j2me-lib/tools/verify_native_alignment.py`; inspecting our own AAR alone does
+not cover transitive native libraries.
+
+## ADPCM audio (since 1.8.2-external-output.9-lan.5)
+
+WAV IMA/DVI ADPCM (4-bit, tags `0x0011`/`0x0069`), WAV Yamaha ADPCM, and
+SMAF/MMF Yamaha ADPCM audio tracks are converted to 16 kHz PCM-U8 WAV in Java.
+Mono/stereo decoding is streamed with bounded buffers; resampling includes a
+low-pass filter. Ordinary audio and MIDI-like MMF tracks retain their existing
+playback paths. Failed conversions retain the original input and remove partial
+output. `MMFConverter` remains responsible for the separate KDDI MIDI-event path.
+
+Mobile-FFmpeg and its native libraries are no longer runtime dependencies.
+Offline FFmpeg-generated fixtures test decoded PCM, sample counts, stereo layout,
+and resampling; FFmpeg is not required to build or run the tests.
+
 ## Host pause and resume (since 1.8.2-external-output.7)
 
 `NativeLibrary.pause()` / `resume()` remain asynchronous and safe to call from an

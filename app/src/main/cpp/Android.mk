@@ -45,3 +45,5 @@ ifeq ($(TARGET_ARCH_ABI),armeabi-v7a)
 endif
 
 include $(BUILD_SHARED_LIBRARY)
+
+include $(LOCAL_PATH)/mididriver/Android.mk

@@ -112,7 +112,7 @@ android {
 }
 
 dependencies {
-    def cameraxVersion = '1.3.0-beta01'
+    def cameraxVersion = '1.4.2'
 
     api 'androidx.appcompat:appcompat:1.6.1'
     api 'com.google.android.material:material:1.9.0'
@@ -125,12 +125,9 @@ dependencies {
     api 'net.lingala.zip4j:zip4j:2.10.0'
     api 'org.ow2.asm:asm:9.8'
 
-    api 'com.github.billthefarmer:mididriver:v1.21'
     api('com.github.nikita36078:pngj:2.2.3') {
         transitive = false
     }
-    api 'com.github.nikita36078:mobile-ffmpeg:v4.3.2-compact'
-
     api "androidx.camera:camera-core:${cameraxVersion}"
     api "androidx.camera:camera-camera2:${cameraxVersion}"
     api "androidx.camera:camera-lifecycle:${cameraxVersion}"
@@ -141,6 +138,13 @@ dependencies {
     implementation 'org.jetbrains.kotlin:kotlin-stdlib'
 
     testImplementation 'junit:junit:4.13.2'
+}
+
+// Include transitive AARs in the same native alignment gate as our own publication.
+tasks.register('collectReleaseRuntimeAars', Sync) {
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    from { configurations.releaseRuntimeClasspath.files.findAll { it.name.endsWith('.aar') } }
+    into layout.buildDirectory.dir('runtime-aars/release')
 }
 
 afterEvaluate {
