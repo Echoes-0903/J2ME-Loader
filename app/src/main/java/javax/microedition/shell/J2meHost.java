@@ -6,6 +6,10 @@ package javax.microedition.shell;
 
 import android.app.Activity;
 
+import java.util.List;
+
+import ru.woesss.j2me.mmapi.Plugin;
+
 import javax.microedition.lcdui.Alert;
 import javax.microedition.lcdui.Displayable;
 import javax.microedition.lcdui.overlay.OverlayView;
@@ -19,6 +23,9 @@ public interface J2meHost {
 	Displayable getCurrent();
 
 	boolean isVisible();
+
+	default void loadMediaPlugins(List<Plugin> plugins) {
+	}
 
 	default void setPauseSuppressed(boolean suppressed) {
 	}

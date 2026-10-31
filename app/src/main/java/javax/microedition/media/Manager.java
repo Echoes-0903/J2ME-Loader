@@ -36,7 +36,6 @@ import javax.microedition.media.tone.ToneManager;
 import javax.microedition.util.ContextHolder;
 
 import ru.woesss.j2me.mmapi.Plugin;
-import ru.woesss.j2me.mmapi.synth.SynthPluginFactory;
 
 public class Manager {
 	public static final String TONE_DEVICE_LOCATOR = "device://tone";
@@ -72,6 +71,9 @@ public class Manager {
 				if (player != null) {
 					return player;
 				}
+			}
+			if (PLUGINS.isEmpty()) {
+				return MIDI_DEVICE_LOCATOR.equals(locator) ? new MidiPlayer() : new TonePlayer();
 			}
 			return new MicroPlayer(locator);
 		} else if (locator.startsWith(FILE_LOCATOR) || locator.startsWith(RESOURCE_LOCATOR)) {
@@ -195,6 +197,8 @@ public class Manager {
 	}
 
 	static {
-		SynthPluginFactory.loadPlugins(PLUGINS);
+		if (ContextHolder.getHost() != null) {
+			ContextHolder.getHost().loadMediaPlugins(PLUGINS);
+		}
 	}
 }

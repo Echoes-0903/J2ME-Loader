@@ -741,6 +741,11 @@ public class MicroActivity extends AppCompatActivity implements J2meHost {
 		return appName;
 	}
 
+	public void loadMediaPlugins(java.util.List<ru.woesss.j2me.mmapi.Plugin> plugins) {
+		ru.woesss.j2me.mmapi.synth.SynthPluginFactory.loadPlugins(plugins);
+	}
+
+	@Override
 	public void toast(@StringRes int message) {
 		runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show());
 	}

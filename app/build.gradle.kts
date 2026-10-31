@@ -228,7 +228,6 @@ dependencies {
 
     // Audio/Video/Graphics
     implementation(libs.pngj)
-    implementation(libs.ffmpeg.kit)
     implementation(libs.oboe)
     implementation(libs.bundles.camerax)
 

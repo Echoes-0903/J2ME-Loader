@@ -1,7 +1,6 @@
 /*
  * Copyright 2012 Kulikov Dmitriy
- * Copyright 2017-2020 Nikita Shakarun
- * Copyright 2023 Yury Kharchenko
+ * Copyright 2017-2018 Nikita Shakarun
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,78 +18,93 @@
 package javax.microedition.media;
 
 import android.util.Log;
-
-import com.arthenica.ffmpegkit.FFmpegKit;
-import com.arthenica.ffmpegkit.FFmpegSession;
-import com.arthenica.ffmpegkit.FFprobeKit;
-import com.arthenica.ffmpegkit.MediaInformation;
-import com.arthenica.ffmpegkit.MediaInformationSession;
-import com.arthenica.ffmpegkit.ReturnCode;
-import com.arthenica.ffmpegkit.StreamInformation;
+import android.webkit.MimeTypeMap;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.RandomAccessFile;
 
-import ru.woesss.j2me.mmapi.FileCacheDataSource;
+import javax.microedition.media.protocol.DataSource;
+import javax.microedition.media.protocol.SourceStream;
+import javax.microedition.util.ContextHolder;
 
-class InternalDataSource extends FileCacheDataSource {
+import ru.playsoftware.j2meloader.util.IOUtils;
+
+public class InternalDataSource extends DataSource {
 	private static final String TAG = InternalDataSource.class.getName();
 
-	InternalDataSource(InputStream stream, String type) throws IllegalArgumentException, IOException {
-		super(type);
+	private File mediaFile;
+	private String type;
 
-		final String name = mediaFile.getName();
-		Log.d(TAG, "Starting media pipe: " + name);
+	public InternalDataSource(InputStream stream, String type) throws IllegalArgumentException, IOException {
+		super(null);
 
-		try (RandomAccessFile raf = new RandomAccessFile(mediaFile, "rw")) {
-			int length = stream.available();
-			if (length >= 0) {
-				raf.setLength(length);
-				Log.d(TAG, "Changing file size to " + length + " bytes: " + name);
-			}
-			byte[] buf = new byte[4096];
-			int read;
-			while ((read = stream.read(buf)) != -1) {
-				raf.write(buf, 0, read);
-			}
+		String extension = "." + MimeTypeMap.getSingleton().getExtensionFromMimeType(type);
+		this.mediaFile = File.createTempFile("media", extension, ContextHolder.getCacheDir());
+		this.type = type;
+
+		try (InputStream input = stream; FileOutputStream output = new FileOutputStream(mediaFile)) {
+			IOUtils.copy(input, output);
 		} catch (IOException e) {
-			Log.d(TAG, "Media pipe failure: " + e);
+			mediaFile.delete();
 			throw e;
 		}
-		Log.d(TAG, "Media pipe closed: " + name);
 
-		convert();
-	}
-
-	private void convert() {
 		try {
-			String path = mediaFile.getPath();
-			MediaInformationSession session = FFprobeKit.getMediaInformation(path);
-			MediaInformation mediaInformation = session.getMediaInformation();
-			if (mediaInformation != null) {
-				StreamInformation streamInformation = mediaInformation.getStreams().get(0);
-				if (streamInformation.getCodec().contains("adpcm")) {
-					String newName = path + "_ff.wav";
-					String cmd = "-i " + path + " -acodec pcm_u8 -ar 16000 " + newName;
-					FFmpegSession ffmpegSession = FFmpegKit.execute(cmd);
-					ReturnCode rc = ffmpegSession.getReturnCode();
-					if (rc.isValueSuccess()) {
-						Log.i(TAG, "Command execution completed successfully.");
-						if (!mediaFile.delete()) {
-							Log.w(TAG, "convert: error delete file=" + mediaFile);
-						}
-						mediaFile = new File(newName);
-						mediaFile.deleteOnExit();
-					} else {
-						Log.i(TAG, String.format(
-								"Command execution failed with rc=%d and the output below.", rc.getValue()));
-					}
-				}
+			File converted = AdpcmAudioConverter.convert(mediaFile);
+			if (converted != mediaFile) {
+				mediaFile.delete();
+				mediaFile = converted;
+				this.type = "audio/wav";
 			}
-		} catch (Throwable t) {
-			Log.e(TAG, "FFmpeg error", t);
+		} catch (IOException e) {
+			Log.w(TAG, "ADPCM conversion failed; retaining original media", e);
 		}
 	}
+
+	@Override
+	public String getLocator() {
+		return mediaFile.getAbsolutePath();
+	}
+
+	@Override
+	public String getContentType() {
+		return type;
+	}
+
+	@Override
+	public void connect() throws IOException {
+	}
+
+	@Override
+	public void disconnect() {
+		if (mediaFile.delete()) {
+			Log.d(TAG, "Temp file deleted: " + mediaFile.getAbsolutePath());
+		}
+	}
+
+	@Override
+	public void start() throws IOException {
+	}
+
+	@Override
+	public void stop() throws IOException {
+	}
+
+	@Override
+	public SourceStream[] getStreams() {
+		return new SourceStream[0];
+	}
+
+	@Override
+	public Control[] getControls() {
+		return new Control[0];
+	}
+
+	@Override
+	public Control getControl(String control) {
+		return null;
+	}
+
 }
