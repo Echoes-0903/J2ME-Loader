@@ -7,7 +7,6 @@ import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.Typeface;
 import android.util.TypedValue;
 
 import javax.microedition.lcdui.Image;
@@ -34,8 +33,7 @@ public class CanvasWrapper {
 
 		// init text paint
 		Resources res = ContextHolder.getAppContext().getResources();
-		Typeface typeface = Typeface.createFromAsset(res.getAssets(), "Roboto-Regular.ttf");
-		textPaint.setTypeface(typeface);
+		textPaint.setTypeface(ContextHolder.getOverlayTypeface());
 		textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, TEXT_SIZE_KEYBOARD, res.getDisplayMetrics());
 		textPaint.setTextSize(textSize);
 		textPaint.setTextAlign(Paint.Align.CENTER);

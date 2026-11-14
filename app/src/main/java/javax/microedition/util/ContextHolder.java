@@ -23,6 +23,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Typeface;
 import android.view.Display;
 import android.view.WindowManager;
 
@@ -58,6 +59,7 @@ public class ContextHolder {
 	private static ExternalVideoOutput externalVideoOutput;
 	private static VibrationController vibrationController;
 	private static Context appContext;
+	private static volatile Typeface overlayTypeface = Typeface.DEFAULT;
 	private static final ArrayList<ActivityResultListener> resultListeners = new ArrayList<>();
 	private static boolean vibrationEnabled;
 
@@ -67,6 +69,14 @@ public class ContextHolder {
 
 	public static void setApplication(Application application) {
 		appContext = application;
+	}
+
+	public static void setOverlayTypeface(Typeface typeface) {
+		overlayTypeface = Objects.requireNonNull(typeface, "typeface");
+	}
+
+	public static Typeface getOverlayTypeface() {
+		return overlayTypeface;
 	}
 
 	public static VirtualKeyboard getVk() {

@@ -39,6 +39,21 @@ runtime.dispatchUiAction(LcdUiAction.command(state.getScreenId(), commandId));
 runtime.dispatchUiAction(LcdUiAction.setText(state.getScreenId(), itemId, text));
 ```
 
+## Host-owned overlay font (since 1.8.2-external-output.9-lan.8)
+
+The embedding AAR no longer includes `Roboto-Regular.ttf`. Load the font once in
+the host's application startup and inject the cached `Typeface` before creating
+any J2ME Canvas:
+
+```java
+J2meRuntime.setOverlayTypeface(cachedRobotoRegular);
+```
+
+`CanvasWrapper` retains this same object for keyboard, soft-key and FPS text;
+it does not load fonts or retain an Activity. Without injection Android's default
+typeface is used. The standalone J2ME application keeps its own font asset and
+injects it during startup.
+
 ## Native 16 KiB dependencies (since 1.8.2-external-output.9-lan.6)
 
 MidiDriver v1.21 Java/JNI/Sonivox sources are vendored in the shared `app` source

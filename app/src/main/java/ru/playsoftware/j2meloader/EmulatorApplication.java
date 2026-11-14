@@ -23,6 +23,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.graphics.Typeface;
 import android.os.Build;
 
 import androidx.annotation.NonNull;
@@ -37,6 +38,8 @@ import java.math.BigInteger;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+
+import javax.microedition.util.ContextHolder;
 
 import ru.playsoftware.j2meloader.util.Constants;
 import ru.playsoftware.j2meloader.util.FileUtils;
@@ -64,8 +67,8 @@ public class EmulatorApplication extends Application {
 	protected void attachBaseContext(Context base) {
 		super.attachBaseContext(base);
 		instance = this;
-		javax.microedition.util.ContextHolder.setApplication(this);
-
+		ContextHolder.setApplication(this);
+		ContextHolder.setOverlayTypeface(Typeface.createFromAsset(getAssets(), "Roboto-Regular.ttf"));
 		ACRA.init(this, new CoreConfigurationBuilder()
 				.withBuildConfigClass(BuildConfig.class)
 				.withParallel(false)
