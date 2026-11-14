@@ -7,6 +7,7 @@ package javax.microedition.shell;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Application;
+import android.graphics.Typeface;
 
 import javax.microedition.util.ContextHolder;
 
@@ -16,6 +17,11 @@ public final class J2meRuntime {
 	private static J2meSession activeSession;
 
 	private J2meRuntime() {
+	}
+
+	/** Inject the process-wide overlay font before creating any embedded Canvas. */
+	public static void setOverlayTypeface(Typeface typeface) {
+		ContextHolder.setOverlayTypeface(typeface);
 	}
 
 	/** Must be called before creating an embedded J2ME session. */

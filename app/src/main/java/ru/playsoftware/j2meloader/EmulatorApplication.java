@@ -23,6 +23,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.graphics.Typeface;
 import android.os.Build;
 
 import androidx.appcompat.app.AppCompatDelegate;
@@ -63,6 +64,7 @@ public class EmulatorApplication extends Application {
 			MultiDex.install(this);
 		}
 		ContextHolder.setApplication(this);
+		ContextHolder.setOverlayTypeface(Typeface.createFromAsset(getAssets(), "Roboto-Regular.ttf"));
 		ACRA.init(this, new CoreConfigurationBuilder()
 				.withBuildConfigClass(BuildConfig.class)
 				.withParallel(false)

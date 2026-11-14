@@ -90,6 +90,11 @@ android {
         }
     }
 
+    androidResources {
+        // Embedding hosts own and inject the process-wide overlay typeface.
+        ignoreAssetsPatterns.add('Roboto-Regular.ttf')
+    }
+
     externalNativeBuild {
         ndkBuild {
             path '../app/src/main/cpp/Android.mk'
