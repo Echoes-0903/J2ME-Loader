@@ -47,6 +47,7 @@ android {
         // The embedding AAR targets modern hosts; NDK r27 no longer supports android-14.
         minSdk 21
         targetSdk TARGET_SDK
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField 'boolean', 'FULL_EMULATOR', 'true'
         resValue 'string', 'app_name', 'J2ME Runtime'
         consumerProguardFiles 'consumer-rules.pro'
@@ -160,7 +161,10 @@ android {
 tasks.named('preBuild').configure { dependsOn buildSoundFont }
 
 dependencies {
-    if (buildingPlugin) compileOnly project(':j2me-plugin-api')
+    if (buildingPlugin) {
+        compileOnly project(':j2me-plugin-api')
+        androidTestImplementation project(':j2me-plugin-api')
+    }
     def cameraxVersion = '1.4.2'
 
     api 'androidx.appcompat:appcompat:1.6.1'
@@ -187,6 +191,8 @@ dependencies {
     implementation 'org.jetbrains.kotlin:kotlin-stdlib'
 
     testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.5.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.1.5'
 }
 
 // Include transitive AARs in the same native alignment gate as our own publication.
