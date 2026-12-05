@@ -5,6 +5,7 @@ plugins {
 android {
     namespace 'com.ponyemu.j2me.plugin'
     compileSdk COMPILE_SDK
+    ndkVersion = project.findProperty('j2meNdkVersion')?.toString() ?: NDK_VERSION
 
     defaultConfig {
         applicationId 'com.ponyemu.j2me.plugin'
