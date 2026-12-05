@@ -17,12 +17,16 @@
 package javax.microedition.media;
 
 import android.media.MediaPlayer;
+import android.util.Log;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 
 public class AndroidPlayer extends MediaPlayer {
 	private boolean loaded;
 	private String path;
+	private File midiWithSoundBank;
 	private float leftVolume, rightVolume;
 	private int timePos;
 	private boolean looping;
@@ -36,6 +40,10 @@ public class AndroidPlayer extends MediaPlayer {
 	@Override
 	public void setDataSource(String path) throws IOException, IllegalArgumentException, IllegalStateException, SecurityException {
 		this.path = path;
+	}
+
+	void setMidiWithSoundBank(File file) {
+		midiWithSoundBank = file;
 	}
 
 	@Override
@@ -99,8 +107,10 @@ public class AndroidPlayer extends MediaPlayer {
 	private void load() {
 		if (!loaded) {
 			try {
-				super.setDataSource(path);
-				super.prepare();
+				if (!prepareMidiWithSoundBank()) {
+					super.setDataSource(path);
+					super.prepare();
+				}
 				super.setVolume(leftVolume, rightVolume);
 				super.setLooping(looping);
 				super.seekTo(timePos);
@@ -108,6 +118,19 @@ public class AndroidPlayer extends MediaPlayer {
 				e.printStackTrace();
 			}
 			loaded = true;
+		}
+	}
+
+	private boolean prepareMidiWithSoundBank() {
+		if (midiWithSoundBank == null) return false;
+		try (FileInputStream input = new FileInputStream(midiWithSoundBank)) {
+			super.setDataSource(input.getFD());
+			super.prepare();
+			return true;
+		} catch (IOException error) {
+			Log.w("J2meMedia", "Android could not play MIDI with the DLS bank; using system sound", error);
+			super.reset();
+			return false;
 		}
 	}
 }

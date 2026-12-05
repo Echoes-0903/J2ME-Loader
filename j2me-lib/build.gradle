@@ -5,6 +5,37 @@ plugins {
 
 def j2mePublishedVersion = providers.gradleProperty('j2meVersion')
         .getOrElse('1.8.2-external-output-SNAPSHOT')
+def soundFontJni = layout.buildDirectory.dir('generated/soundfont/jniLibs')
+def soundFontAssets = layout.buildDirectory.dir('generated/soundfont/assets')
+def soundFontCmake = '3.22.1'
+
+def buildSoundFont = tasks.register('buildSoundFont') {
+    def source = layout.projectDirectory.dir('src/main/cpp/fluidsynth')
+    def nativeBuild = layout.buildDirectory.dir('soundfont-cmake')
+    inputs.dir(source)
+    inputs.property('cmakeVersion', soundFontCmake)
+    inputs.property('ndkVersion', providers.gradleProperty('j2meNdkVersion').getOrElse(NDK_VERSION))
+    outputs.dir(soundFontJni)
+    outputs.dir(soundFontAssets)
+    doLast {
+        def sdk = android.sdkDirectory
+        def executableSuffix = System.getProperty('os.name').startsWith('Windows') ? '.exe' : ''
+        def cmake = new File(sdk, "cmake/${soundFontCmake}/bin/cmake${executableSuffix}")
+        def ninja = new File(cmake.parentFile, "ninja${executableSuffix}")
+        def ndk = new File(sdk, "ndk/${android.ndkVersion}")
+        def jni = new File(soundFontJni.get().asFile, 'arm64-v8a')
+        exec {
+            commandLine cmake, '-S', source.asFile, '-B', nativeBuild.get().asFile, '-G', 'Ninja',
+                    "-DCMAKE_MAKE_PROGRAM=${ninja}", "-DCMAKE_TOOLCHAIN_FILE=${ndk}/build/cmake/android.toolchain.cmake",
+                    '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-23', '-DCMAKE_BUILD_TYPE=Release',
+                    "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${jni}",
+                    "-DJ2ME_FLUID_LICENSE_DIR=${new File(soundFontAssets.get().asFile, 'licenses')}"
+        }
+        exec {
+            commandLine cmake, '--build', nativeBuild.get().asFile, '--target', 'j2me_soundfont'
+        }
+    }
+}
 
 android {
     namespace 'ru.playsoftware.j2meloader'
@@ -86,7 +117,8 @@ android {
             java.exclude 'ru/playsoftware/j2meloader/util/ZipUtils.java'
             java.exclude 'ru/woesss/j2me/installer/**'
             res.srcDirs = ['../app/src/main/res']
-            assets.srcDirs = ['../app/src/main/assets']
+            assets.srcDirs = ['../app/src/main/assets', soundFontAssets]
+            jniLibs.srcDir soundFontJni
         }
     }
 
@@ -115,6 +147,8 @@ android {
         }
     }
 }
+
+tasks.named('preBuild').configure { dependsOn buildSoundFont }
 
 dependencies {
     def cameraxVersion = '1.4.2'

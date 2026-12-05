@@ -9,7 +9,10 @@ import android.app.Application;
 import android.view.KeyEvent;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.Map;
+
+import javax.microedition.media.MidiSoundBank;
 
 /**
  * Small facade intended for app hosts. It keeps the public embedding surface in one class while
@@ -48,6 +51,17 @@ public final class NativeLibrary implements AutoCloseable {
 	public NativeLibrary setAudioEnabled(boolean enabled) {
 		session.setAudioEnabled(enabled);
 		return this;
+	}
+
+	/** Sets the DLS or SF2 bank for standard MIDI files in the next game session. */
+	public NativeLibrary setMidiSoundBank(File bank) {
+		session.setMidiSoundBank(bank);
+		return this;
+	}
+
+	/** Prepares a staged MIDI bank, returning it or a new staging file owned by the caller. */
+	public static File prepareMidiSoundBank(File bank, File cacheDirectory) throws IOException {
+		return MidiSoundBank.prepare(bank, cacheDirectory);
 	}
 
 	public NativeLibrary overrideConfig(J2meConfig config) {

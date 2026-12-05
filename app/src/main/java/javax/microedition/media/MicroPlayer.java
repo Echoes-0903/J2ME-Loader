@@ -30,7 +30,7 @@ import javax.microedition.media.protocol.DataSource;
 public class MicroPlayer extends BasePlayer implements MediaPlayer.OnCompletionListener,
 		VolumeControl, PanControl {
 	protected DataSource source;
-	private final MediaPlayer player;
+	private final AndroidPlayer player;
 	private final InternalMetaData metadata;
 
 	public MicroPlayer(DataSource datasource) {
@@ -51,14 +51,24 @@ public class MicroPlayer extends BasePlayer implements MediaPlayer.OnCompletionL
 	@Override
 	public void doRealize() throws IOException {
 		source.connect();
+		if (source instanceof InternalDataSource) {
+			player.setMidiWithSoundBank(((InternalDataSource) source).getMidiWithSoundBank());
+		}
 		player.setDataSource(source.getLocator());
 	}
 
 	public void doPrefetch() throws IOException {
+		readMetadata(source, metadata);
+	}
+
+	static void readMetadata(DataSource source, InternalMetaData metadata) throws IOException {
 		MediaMetadataRetriever retriever = new MediaMetadataRetriever();
-		retriever.setDataSource(source.getLocator());
-		metadata.updateMetaData(retriever);
-		retriever.release();
+		try {
+			retriever.setDataSource(source.getLocator());
+			metadata.updateMetaData(retriever);
+		} finally {
+			retriever.release();
+		}
 	}
 
 	public void doStart() {

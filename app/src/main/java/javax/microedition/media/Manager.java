@@ -19,8 +19,10 @@ package javax.microedition.media;
 
 import android.Manifest;
 import android.os.Build;
+import android.util.Log;
 import android.webkit.MimeTypeMap;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Arrays;
@@ -80,7 +82,7 @@ public class Manager {
 			}
 			SourceStream sourceStream = sourceStreams[0];
 			InputStream stream = new InternalSourceStream(sourceStream);
-			return new MicroPlayer(new InternalDataSource(stream, type));
+			return createMediaPlayer(stream, type);
 		} else {
 			return new BasePlayer();
 		}
@@ -92,10 +94,24 @@ public class Manager {
 		}
 		String[] supportedTypes = getSupportedContentTypes(null);
 		if (type != null && Arrays.asList(supportedTypes).contains(type.toLowerCase())) {
-			return new MicroPlayer(new InternalDataSource(stream, type));
+			return createMediaPlayer(stream, type);
 		} else {
 			return new BasePlayer();
 		}
+	}
+
+	private static Player createMediaPlayer(InputStream stream, String type) throws IOException {
+		InternalDataSource source = new InternalDataSource(stream, type);
+		File soundFont = MediaRuntimeAudio.getSoundFont();
+		if (soundFont != null && InternalDataSource.isMidi(source.getContentType())) {
+			try {
+				MidiTimeline timeline = MidiTimeline.read(new File(source.getLocator()));
+				return new SoundFontMidiPlayer(source, soundFont, timeline);
+			} catch (IOException error) {
+				Log.w("J2meMedia", "Could not use SF2 for this MIDI resource", error);
+			}
+		}
+		return new MicroPlayer(source);
 	}
 
 	public static String[] getSupportedContentTypes(String str) {

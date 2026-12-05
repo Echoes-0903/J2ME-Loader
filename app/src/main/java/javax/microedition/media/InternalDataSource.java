@@ -20,7 +20,10 @@ package javax.microedition.media;
 import android.util.Log;
 import android.webkit.MimeTypeMap;
 
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -35,6 +38,7 @@ public class InternalDataSource extends DataSource {
 	private static final String TAG = InternalDataSource.class.getName();
 
 	private File mediaFile;
+	private File midiWithSoundBank;
 	private String type;
 
 	public InternalDataSource(InputStream stream, String type) throws IllegalArgumentException, IOException {
@@ -61,6 +65,37 @@ public class InternalDataSource extends DataSource {
 		} catch (IOException e) {
 			Log.w(TAG, "ADPCM conversion failed; retaining original media", e);
 		}
+
+		File bank = MediaRuntimeAudio.getDlsBank();
+		if (bank != null && isMidi(this.type)) {
+			midiWithSoundBank = wrapMidi(bank);
+		}
+	}
+
+	static boolean isMidi(String type) {
+		return "audio/midi".equalsIgnoreCase(type) || "audio/x-midi".equalsIgnoreCase(type);
+	}
+
+	private File wrapMidi(File bank) {
+		File wrapped = null;
+		try (DataInputStream midi = new DataInputStream(new BufferedInputStream(new FileInputStream(mediaFile)))) {
+			midi.mark(4);
+			if (midi.readInt() != 0x4d546864) { // MThd
+				return null;
+			}
+			midi.reset();
+			wrapped = File.createTempFile("media", ".mxmf", mediaFile.getParentFile());
+			MidiSoundBank.write(wrapped, bank, midi, mediaFile.length());
+			return wrapped;
+		} catch (IOException e) {
+			if (wrapped != null) wrapped.delete();
+			Log.w(TAG, "Could not apply the DLS bank; retaining original MIDI", e);
+			return null;
+		}
+	}
+
+	File getMidiWithSoundBank() {
+		return midiWithSoundBank;
 	}
 
 	@Override
@@ -79,6 +114,7 @@ public class InternalDataSource extends DataSource {
 
 	@Override
 	public void disconnect() {
+		if (midiWithSoundBank != null) midiWithSoundBank.delete();
 		if (mediaFile.delete()) {
 			Log.d(TAG, "Temp file deleted: " + mediaFile.getAbsolutePath());
 		}
