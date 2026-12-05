@@ -139,6 +139,14 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 
 	private volatile State state = State.IDLE;
 	private javax.bluetooth.VirtualBluetooth bluetooth;
+	private File midiSoundBank;
+
+	synchronized void setMidiSoundBank(File bank) {
+		if (state != State.IDLE || closed) {
+			throw new IllegalStateException("MIDI sound bank must be configured before starting the MIDlet");
+		}
+		midiSoundBank = bank;
+	}
 
 	public synchronized void setVirtualBluetooth(javax.bluetooth.VirtualBluetooth value) {
 		if (state != State.IDLE || closed || bluetooth != null)
@@ -232,6 +240,7 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 		Application application = activity.getApplication();
 		ContextHolder.setApplication(application);
 		ContextHolder.attachHost(activity, this, gatedVideoOutput);
+		MediaRuntimeAudio.setMidiSoundBank(midiSoundBank);
 		MediaRuntimeAudio.setHostPaused(true);
 		setState(State.PREPARING);
 

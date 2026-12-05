@@ -4,6 +4,10 @@
  */
 package javax.microedition.media;
 
+import android.util.Log;
+
+import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Set;
@@ -15,6 +19,8 @@ public final class MediaRuntimeAudio {
 	private static final Set<BasePlayer> PLAYERS = Collections.newSetFromMap(new WeakHashMap<>());
 	private static boolean hostMuted;
 	private static volatile boolean hostPaused;
+	private static volatile File dlsBank;
+	private static volatile File soundFont;
 
 	private MediaRuntimeAudio() {
 	}
@@ -49,6 +55,26 @@ public final class MediaRuntimeAudio {
 		return hostPaused;
 	}
 
+	static File getDlsBank() {
+		return dlsBank;
+	}
+
+	static File getSoundFont() {
+		return soundFont;
+	}
+
+	public static void setMidiSoundBank(File bank) {
+		dlsBank = null;
+		soundFont = null;
+		if (bank == null) return;
+		try {
+			if (MidiSoundBank.isSoundFont(bank)) soundFont = bank;
+			else dlsBank = bank;
+		} catch (IOException error) {
+			Log.w("J2meMedia", "Could not read the selected MIDI sound bank", error);
+		}
+	}
+
 	/** Holds playback without changing the MIDlet's requested Player state or mute setting. */
 	public static void setHostPaused(boolean paused) {
 		ArrayList<BasePlayer> snapshot;
@@ -75,6 +101,7 @@ public final class MediaRuntimeAudio {
 			}
 		}
 		MidiInterface.closeHostDriver();
+		setMidiSoundBank(null);
 		setHostPaused(false);
 		setHostMuted(false);
 	}

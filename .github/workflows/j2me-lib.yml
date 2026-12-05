@@ -49,7 +49,7 @@ jobs:
 
       - name: Install Android packages
         shell: bash
-        run: sdkmanager "platforms;android-34" "ndk;${J2ME_NDK_VERSION}"
+        run: sdkmanager "platforms;android-34" "ndk;${J2ME_NDK_VERSION}" "cmake;3.22.1"
 
       - name: Resolve Maven version
         id: version

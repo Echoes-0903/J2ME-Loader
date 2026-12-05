@@ -36,7 +36,7 @@ import ru.woesss.j2me.mmapi.protocol.device.DeviceMetaData;
 public class MicroPlayer extends BasePlayer implements MediaPlayer.OnCompletionListener, ToneControl {
 	private static final String TAG = MicroPlayer.class.getSimpleName();
 
-	protected final MediaPlayer player = new AndroidPlayer();
+	protected final AndroidPlayer player = new AndroidPlayer();
 	protected final DataSource source;
 	private final InternalMetaData metadata;
 
@@ -69,6 +69,9 @@ public class MicroPlayer extends BasePlayer implements MediaPlayer.OnCompletionL
 	@Override
 	public void doRealize() throws IOException {
 		source.connect();
+		if (source instanceof InternalDataSource) {
+			player.setMidiWithSoundBank(((InternalDataSource) source).getMidiWithSoundBank());
+		}
 		player.setDataSource(source.getLocator());
 	}
 
