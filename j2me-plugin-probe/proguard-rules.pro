@@ -1,0 +1,3 @@
+-keep class com.ponyemu.j2me.api.** { *; }
+-keep class javax.microedition.shell.** { *; }
+-keep class * implements com.ponyemu.j2me.api.J2mePlugin$Callbacks { public *; }

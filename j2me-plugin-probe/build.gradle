@@ -1,0 +1,55 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.ponyemu.j2me.probe'
+    compileSdk COMPILE_SDK
+
+    defaultConfig {
+        applicationId 'com.ponyemu.j2me.probe'
+        minSdk 24
+        targetSdk TARGET_SDK
+        buildConfigField 'String', 'PLUGIN_SHA256',
+                '"' + providers.gradleProperty('j2meProbePluginSha256').getOrElse('') + '"'
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/probeAssets')
+}
+
+dependencies {
+    implementation project(':j2me-plugin-api')
+}
+
+evaluationDependsOn(':j2me-lib')
+def j2meJava = project(':j2me-lib').tasks.named('compileReleaseJavaWithJavac', JavaCompile)
+def androidSdk = androidComponents.sdkComponents.sdkDirectory
+def compileProbe = tasks.register('compileProbeMidlet', JavaCompile) {
+    source fileTree('fixture') { include '*.java' }
+    classpath = files(j2meJava.flatMap { it.destinationDirectory }, androidSdk.map {
+        it.file("platforms/android-${COMPILE_SDK}/android.jar")
+    })
+    options.release = 8
+    destinationDirectory = layout.buildDirectory.dir('classes/probeMidlet')
+}
+def jarProbe = tasks.register('jarProbeMidlet', Jar) {
+    from compileProbe.flatMap { it.destinationDirectory }
+    archiveFileName = 'plugin-probe.jar'
+    destinationDirectory = layout.buildDirectory.dir('generated/probeAssets')
+    manifest.attributes(
+            'MIDlet-Name': 'J2ME Plugin Probe',
+            'MIDlet-Version': '1.0.0',
+            'MIDlet-Vendor': 'PonyEmu',
+            'MIDlet-1': 'J2ME Plugin Probe,,PluginProbeMidlet',
+            'MicroEdition-Configuration': 'CLDC-1.1',
+            'MicroEdition-Profile': 'MIDP-2.0')
+}
+tasks.named('preBuild') { dependsOn jarProbe }

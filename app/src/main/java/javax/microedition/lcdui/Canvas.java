@@ -22,6 +22,7 @@ import static android.opengl.GLES20.*;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
@@ -46,9 +47,9 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
+import androidx.core.content.res.ResourcesCompat;
 
 import androidx.annotation.NonNull;
-import androidx.core.content.ContextCompat;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -1379,8 +1380,9 @@ public abstract class Canvas extends Displayable {
 			this.overlayView = host == null ? null : host.getOverlayView();
 			DisplayMetrics metrics = activity.getResources().getDisplayMetrics();
 			padding = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 5, metrics);
-			textColor = ContextCompat.getColor(activity, R.color.accent);
-			bgColor = ContextCompat.getColor(activity, R.color.background);
+			Resources resources = ContextHolder.getRuntimeResources(activity);
+			textColor = ResourcesCompat.getColor(resources, R.color.accent, activity.getTheme());
+			bgColor = ResourcesCompat.getColor(resources, R.color.background, activity.getTheme());
 			notifyChanged();
 		}
 
@@ -1417,7 +1419,7 @@ public abstract class Canvas extends Displayable {
 						rightLabel = commands.get(0).getAndroidLabel();
 						break;
 					default:
-						leftLabel = ContextHolder.getActivity().getString(R.string.cmd_menu);
+						leftLabel = ContextHolder.getRuntimeResources(ContextHolder.getActivity()).getString(R.string.cmd_menu);
 						rightLabel = commands.get(0).getAndroidLabel();
 				}
 			}

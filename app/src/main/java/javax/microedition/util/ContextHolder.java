@@ -21,6 +21,7 @@ package javax.microedition.util;
 import android.app.Application;
 import android.app.Activity;
 import android.content.Context;
+import android.content.res.Resources;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
@@ -59,6 +60,7 @@ public class ContextHolder {
 	private static ExternalVideoOutput externalVideoOutput;
 	private static VibrationController vibrationController;
 	private static Context appContext;
+	private static Resources runtimeResources;
 	private static volatile Typeface overlayTypeface = Typeface.DEFAULT;
 	private static final ArrayList<ActivityResultListener> resultListeners = new ArrayList<>();
 	private static boolean vibrationEnabled;
@@ -237,7 +239,7 @@ public class ContextHolder {
 		StringBuilder sb = new StringBuilder();
 
 		//noinspection CharsetObjectCanBeUsed
-		try (InputStream is = getAppContext().getAssets().open(fileName);
+		try (InputStream is = getRuntimeResources(getAppContext()).getAssets().open(fileName);
 			 BufferedReader br = new BufferedReader(new InputStreamReader(is, Charset.forName("UTF-8")))) {
 			String str;
 			while ((str = br.readLine()) != null) {
@@ -251,6 +253,15 @@ public class ContextHolder {
 
 	public static Activity getActivity() {
 		return currentActivity == null ? null : currentActivity.get();
+	}
+
+	/** Supplies the resource table when the embedded runtime is loaded from another APK. */
+	public static void setRuntimeResources(Resources resources) {
+		runtimeResources = resources;
+	}
+
+	public static Resources getRuntimeResources(Context context) {
+		return runtimeResources == null ? context.getResources() : runtimeResources;
 	}
 
 	public static boolean vibrate(int duration) {

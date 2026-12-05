@@ -24,6 +24,7 @@ import android.widget.PopupWindow;
 
 import javax.microedition.lcdui.Command;
 import javax.microedition.lcdui.Screen;
+import javax.microedition.util.ContextHolder;
 
 import ru.playsoftware.j2meloader.R;
 import ru.playsoftware.j2meloader.databinding.SoftButtonBarBinding;
@@ -75,7 +76,8 @@ public class ScreenSoftBar extends AbstractSoftKeysBar {
 		}
 		if (size - menuStartIndex > 1) {
 			binding.leftButton.setVisibility(View.VISIBLE);
-			binding.leftButton.setText(R.string.cmd_menu);
+			binding.leftButton.setText(ContextHolder.getRuntimeResources(binding.leftButton.getContext())
+					.getText(R.string.cmd_menu));
 		} else if (menuStartIndex < size) {
 			Command left = commands.get(menuStartIndex);
 			setCommand(binding.leftButton, left);

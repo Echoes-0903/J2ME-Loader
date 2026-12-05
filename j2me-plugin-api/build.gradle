@@ -1,0 +1,24 @@
+plugins {
+    id 'java-library'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_1_8
+    targetCompatibility = JavaVersion.VERSION_1_8
+}
+
+evaluationDependsOn(':j2me-plugin')
+def androidSdk = project(':j2me-plugin').extensions.getByName('androidComponents').sdkComponents
+sourceSets.main.java {
+    srcDir '../j2me-lib/src/main/java'
+    srcDir '../app/src/main/java'
+    include 'com/ponyemu/j2me/api/**'
+    include 'javax/microedition/shell/LcdUiAction.java'
+    include 'javax/microedition/shell/LcdUiState.java'
+    include 'javax/microedition/shell/ExternalVideoOutput.java'
+}
+dependencies {
+    compileOnly files(androidSdk.sdkDirectory.map {
+        it.file("platforms/android-${COMPILE_SDK}/android.jar")
+    })
+}

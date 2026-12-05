@@ -8,6 +8,7 @@ def j2mePublishedVersion = providers.gradleProperty('j2meVersion')
 def soundFontJni = layout.buildDirectory.dir('generated/soundfont/jniLibs')
 def soundFontAssets = layout.buildDirectory.dir('generated/soundfont/assets')
 def soundFontCmake = '3.22.1'
+def buildingPlugin = findProject(':j2me-plugin') != null
 
 def buildSoundFont = tasks.register('buildSoundFont') {
     def source = layout.projectDirectory.dir('src/main/cpp/fluidsynth')
@@ -119,6 +120,11 @@ android {
             java.exclude 'ru/playsoftware/j2meloader/util/PickDirResultContract.java'
             java.exclude 'ru/playsoftware/j2meloader/util/ZipUtils.java'
             java.exclude 'ru/woesss/j2me/installer/**'
+            if (buildingPlugin) {
+                java.exclude 'javax/microedition/shell/LcdUiAction.java'
+                java.exclude 'javax/microedition/shell/LcdUiState.java'
+                java.exclude 'javax/microedition/shell/ExternalVideoOutput.java'
+            }
             res.srcDirs = ['../app/src/main/res']
             assets.srcDirs = ['../app/src/main/assets', soundFontAssets]
             jniLibs.srcDir soundFontJni
@@ -154,6 +160,7 @@ android {
 tasks.named('preBuild').configure { dependsOn buildSoundFont }
 
 dependencies {
+    if (buildingPlugin) compileOnly project(':j2me-plugin-api')
     def cameraxVersion = '1.4.2'
 
     api 'androidx.appcompat:appcompat:1.6.1'

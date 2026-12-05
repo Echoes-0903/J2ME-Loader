@@ -1,0 +1,28 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.ponyemu.j2me.plugin'
+    compileSdk COMPILE_SDK
+
+    defaultConfig {
+        applicationId 'com.ponyemu.j2me.plugin'
+        minSdk 24
+        targetSdk TARGET_SDK
+        ndk { abiFilters 'arm64-v8a' }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    compileOnly project(':j2me-plugin-api')
+    implementation project(':j2me-lib')
+}

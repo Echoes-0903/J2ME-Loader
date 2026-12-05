@@ -39,7 +39,7 @@ public final class LcdUiState {
 		private final int priority;
 		private final boolean defaultCommand;
 
-		Command(long id, String label, String longLabel, int commandType,
+		public Command(long id, String label, String longLabel, int commandType,
 				int priority, boolean defaultCommand) {
 			this.id = id;
 			this.label = label;
@@ -62,7 +62,7 @@ public final class LcdUiState {
 		private final Bitmap image;
 		private final boolean selected;
 
-		Option(String text, Bitmap image, boolean selected) {
+		public Option(String text, Bitmap image, boolean selected) {
 			this.text = text;
 			this.image = image;
 			this.selected = selected;
@@ -94,7 +94,7 @@ public final class LcdUiState {
 		private final int width;
 		private final int height;
 
-		Item(long id, ItemType type, String className, String label, String text,
+		public Item(long id, ItemType type, String className, String label, String text,
 				Bitmap image, List<Option> options, List<Command> commands,
 				int appearanceMode, int constraints, int maxSize, int choiceType,
 				int value, int maxValue, boolean interactive, long dateMillis,
@@ -160,7 +160,7 @@ public final class LcdUiState {
 	private final boolean dismissible;
 	private final String contentFingerprint;
 
-	LcdUiState(long screenId, long revision, ScreenType screenType, String className,
+	public LcdUiState(long screenId, long revision, ScreenType screenType, String className,
 			String title, String ticker, List<Command> commands, List<Item> items,
 			List<Option> options, int choiceType, String text, int constraints,
 			int maxSize, Bitmap image, int timeout, Item alertIndicator,
@@ -207,5 +207,5 @@ public final class LcdUiState {
 	public Item getAlertIndicator() { return alertIndicator; }
 	public boolean isDismissible() { return dismissible; }
 
-	String contentFingerprint() { return contentFingerprint; }
+	public String contentFingerprint() { return contentFingerprint; }
 }
