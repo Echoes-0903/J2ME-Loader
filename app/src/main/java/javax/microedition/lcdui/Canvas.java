@@ -683,6 +683,11 @@ public abstract class Canvas extends Displayable {
 
 	protected abstract void paint(Graphics g);
 
+	/** Embedded canvases can reuse the last complete bitmap for an unchanged input tick. */
+	protected boolean isPaintBufferDirty() {
+		return true;
+	}
+
 	public final void repaint() {
 		repaint(0, 0, width, height);
 	}
@@ -1015,8 +1020,10 @@ public abstract class Canvas extends Displayable {
 			} catch (Throwable e) {
 				Log.e(TAG, "Error in paint()", e);
 			}
-			synchronized (bufferLock) {
-				offscreen.copyTo(offscreenCopy);
+			if (isPaintBufferDirty()) {
+				synchronized (bufferLock) {
+					offscreen.copyTo(offscreenCopy);
+				}
 			}
 			if (ContextHolder.getExternalVideoOutput() == null
 					&& (surface == null || !surface.isValid())) {

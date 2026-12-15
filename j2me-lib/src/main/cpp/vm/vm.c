@@ -219,6 +219,25 @@ Java_javax_microedition_shell_PrivateMidlet_close(JNIEnv *env, jclass cls, jlong
     dispose(env, runtime);
 }
 
+// A silent screen alone does not mean the guest is idle. Poll at least every
+// 100 ms for LCDUI fallback paint and media events that have no Java deadline.
+static int idle_ms(nj_vm *vm) {
+    if (vm->repaint_pending || vm->fresh_paint || nj_midp_serially_pending(vm)) return 0;
+    nj_s8 now = nj_now_ms(vm);
+    nj_s8 wake = now + 100;
+    for (nj_u2 i = 0; i < vm->nthreads; ++i) {
+        nj_thread *t = vm->threads[i];
+        if (!t || t->state == NJ_THREAD_DEAD) continue;
+        if (t->state == NJ_THREAD_RUNNING && t->nframes) return 0;
+        if (t->state == NJ_THREAD_SLEEPING && t->wake_at_ms < wake) wake = t->wake_at_ms;
+        if (t->state == NJ_THREAD_WAITING) {
+            if (t->wait_ready) return 0;
+            if (t->wait_deadline && t->wait_deadline < wake) wake = t->wait_deadline;
+        }
+    }
+    return wake > now ? (int)(wake - now) : 0;
+}
+
 JNIEXPORT jint JNICALL
 Java_javax_microedition_shell_PrivateMidlet_frame(JNIEnv *env, jclass cls, jlong handle,
                                                  jintArray pixels, jboolean touch) {
@@ -248,7 +267,7 @@ Java_javax_microedition_shell_PrivateMidlet_frame(JNIEnv *env, jclass cls, jlong
     int changed = memcmp(previous, screen->pixels, bytes) != 0;
     if (changed) memcpy(previous, screen->pixels, bytes);
     (*env)->ReleasePrimitiveArrayCritical(env, pixels, previous, changed ? 0 : JNI_ABORT);
-    return changed ? 1 : 2; // VmCanvas.UNCHANGED
+    return changed ? 1 : 2 + idle_ms(vm); // VmCanvas.UNCHANGED + next wake delay
 }
 
 // Canvas sends MIDP codes. NanoJ2ME's input layer accepts physical key IDs.

@@ -46,6 +46,7 @@ final class PrivateMidlet extends MIDlet {
 		if (replacement == 0) return false;
 		handle = replacement;
 		restoredFrame = true;
+		canvas.wakeAt = canvas.nextTick = 0;
 		if (running) midletThread.post(repaint);
 		return true;
 	}
@@ -79,6 +80,7 @@ final class PrivateMidlet extends MIDlet {
 		}
 		running = true;
 		canvas.lastOutput = null;
+		canvas.wakeAt = canvas.nextTick = 0;
 		Display.getDisplay(this).setCurrent(canvas);
 		canvas.repaint();
 	}
@@ -101,7 +103,9 @@ final class PrivateMidlet extends MIDlet {
 	}
 
 	private synchronized void send(int phase, int key, int x, int y) {
-		if (running) input(handle, phase, key, x, y);
+		if (!running) return;
+		input(handle, phase, key, x, y);
+		canvas.wakeAt = 0;
 	}
 
 	final class VmCanvas extends Canvas {
@@ -111,6 +115,9 @@ final class PrivateMidlet extends MIDlet {
 
 		// Paint and external delivery run in the same LCDUI event.
 		private static final int UNCHANGED = 2;
+		private static final int TICKS_PER_SECOND = 60;
+		private long wakeAt;
+		private long nextTick; // uptimeMillis * TICKS_PER_SECOND
 		private ExternalVideoOutput lastOutput;
 		private boolean changed;
 		boolean frameReady;
@@ -128,15 +135,28 @@ final class PrivateMidlet extends MIDlet {
 		}
 
 		@Override
+		protected boolean isPaintBufferDirty() {
+			return frameReady && changed;
+		}
+
+		@Override
 		protected void paint(Graphics g) {
 			synchronized (PrivateMidlet.this) {
 				frameReady = false;
 				if (!running || !session.canAdvanceFrame()) return;
-				// Budget the VM work inside the frame interval. A late frame starts a new
-				// interval on its next paint, without accumulating catch-up requests.
-				long nextFrame = SystemClock.uptimeMillis() + 16;
-				// Publish the saved frame before the scheduler can advance a timer or game loop.
-				int result = restoredFrame ? 1 : frame(handle, pixels, hasPointerEvents());
+				// Carry fractional milliseconds at 60 Hz. Drop missed ticks after a slow paint.
+				long now = SystemClock.uptimeMillis();
+				long tick = now * TICKS_PER_SECOND;
+				if (nextTick > tick + TICKS_PER_SECOND || tick - nextTick >= 1000) nextTick = tick;
+				nextTick += 1000;
+				// An early catch-up can miss a 16 ms TimerTask and stall it for another tick.
+				long nextFrame = Math.max(now + 1000 / TICKS_PER_SECOND, nextTick / TICKS_PER_SECOND);
+				// Keep input callbacks ticking on the cached canvas while guest threads sleep.
+				int result = UNCHANGED;
+				if (now >= wakeAt) {
+					result = restoredFrame ? 1 : frame(handle, pixels, hasPointerEvents());
+					wakeAt = result > UNCHANGED ? SystemClock.uptimeMillis() + result - UNCHANGED : 0;
+				}
 				if (result <= 0) {
 					destroyApp(true);
 					if (result == 0) main.post(PrivateMidlet.this::notifyDestroyed);
@@ -144,8 +164,10 @@ final class PrivateMidlet extends MIDlet {
 					return;
 				}
 				midletThread.removeCallbacks(repaint);
+				// Align the nearest tick to a pending timer instead of missing it by a millisecond.
+				if (wakeAt > nextFrame && wakeAt - nextFrame <= 500 / TICKS_PER_SECOND) nextFrame = wakeAt;
 				midletThread.postAtTime(repaint, nextFrame);
-				changed = result != UNCHANGED || lastOutput == null;
+				changed = result == 1 || lastOutput == null;
 				restoredFrame = false;
 			}
 			if (changed) g.drawRGB(pixels, 0, getWidth(), 0, 0, getWidth(), getHeight(), false);

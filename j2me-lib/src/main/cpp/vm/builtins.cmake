@@ -334,6 +334,14 @@ NJFN(thread_sleep)]=]
     [=[    return interrupt_thread(vm, NJ_THIS(args));]=])
 
 adapt_builtin(core/nj_thread
+    # A TimerTask that slept across frames ends with a zero-delay yield.
+    # Allow one due wakeup before presenting, within the existing frame budget.
+    [=[if (th && th->state == NJ_THREAD_RUNNING && th->nframes &&
+                !th->in_c_call) {]=]
+    [=[if (th && th->nframes && !th->in_c_call &&
+                (th->state == NJ_THREAD_RUNNING ||
+                 (rounds == 1u && !vm->repaint_pending && th->state == NJ_THREAD_SLEEPING &&
+                  th->wake_at_ms <= nj_now_ms(vm)))) {]=]
     "nj_status nj_vm_monitor_wait(nj_vm *vm, nj_thread *t, nj_ref obj, nj_s8 timeout_ms)"
     [=[#include "android_interrupt.h"
 nj_status nj_vm_monitor_wait(nj_vm *vm, nj_thread *t, nj_ref obj, nj_s8 timeout_ms)]=]
