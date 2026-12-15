@@ -24,7 +24,7 @@ import androidx.preference.PreferenceManager;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 
-import javax.microedition.shell.MicroActivity;
+import javax.microedition.shell.J2meHost;
 import javax.microedition.util.ContextHolder;
 
 import ru.playsoftware.j2meloader.BuildConfig;
@@ -95,10 +95,10 @@ public class Utils {
 	static native void glReadPixels(int x, int y, int width, int height, Bitmap bitmapBuffer);
 
 	static {
-		MicroActivity microActivity = ContextHolder.getActivity();
-		SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(microActivity);
-		if (sp.getBoolean("micro3d_using_message", false)) {
-			microActivity.toast(R.string.msg_mascot_capsule);
+		J2meHost host = ContextHolder.getHost();
+		SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(ContextHolder.getAppContext());
+		if (host != null && sp.getBoolean("micro3d_using_message", false)) {
+			host.toast(R.string.msg_mascot_capsule);
 		}
 		System.loadLibrary("c++_shared");
 		System.loadLibrary("micro3d");

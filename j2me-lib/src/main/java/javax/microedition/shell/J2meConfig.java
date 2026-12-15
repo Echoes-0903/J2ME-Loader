@@ -391,6 +391,9 @@ public final class J2meConfig {
 		public static final String IMMEDIATE_MODE = "ImmediateMode";
 		public static final String HW_ACCELERATION = "HwAcceleration";
 		public static final String GRAPHICS_MODE = "GraphicsMode";
+		public static final String M3G_FORCE_DISABLE_LIGHTING = "M3GForceDisableLighting";
+		public static final String SOUND_BANK = "SoundBank";
+		public static final String DISABLE_PAUSE = "DisablePause";
 		public static final String SHADER = "Shader";
 		public static final String PARALLEL_REDRAW_SCREEN = "ParallelRedrawScreen";
 		public static final String SHOW_FPS = "ShowFps";

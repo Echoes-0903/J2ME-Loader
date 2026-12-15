@@ -18,7 +18,5 @@ sourceSets.main.java {
     include 'javax/microedition/shell/ExternalVideoOutput.java'
 }
 dependencies {
-    compileOnly files(androidSdk.sdkDirectory.map {
-        it.file("platforms/android-${COMPILE_SDK}/android.jar")
-    })
+    compileOnly files(androidSdk.bootClasspath)
 }

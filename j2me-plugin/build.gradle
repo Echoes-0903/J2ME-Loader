@@ -4,13 +4,13 @@ plugins {
 
 android {
     namespace 'com.ponyemu.j2me.plugin'
-    compileSdk COMPILE_SDK
-    ndkVersion = project.findProperty('j2meNdkVersion')?.toString() ?: NDK_VERSION
+    compileSdk = libs.versions.compileSdk.get().toInteger()
+    ndkVersion = project.findProperty('j2meNdkVersion')?.toString() ?: libs.versions.ndk.get()
 
     defaultConfig {
         applicationId 'com.ponyemu.j2me.plugin'
         minSdk 24
-        targetSdk TARGET_SDK
+        targetSdk = libs.versions.targetSdk.get().toInteger()
         ndk { abiFilters 'arm64-v8a' }
     }
 
@@ -18,7 +18,8 @@ android {
         release {
             signingConfig signingConfigs.debug
             minifyEnabled true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
+                    '../app/proguard-common.pro', 'proguard-rules.pro'
         }
     }
 }

@@ -30,7 +30,7 @@ import javax.microedition.lcdui.overlay.Layer;
 import javax.microedition.lcdui.overlay.OverlayView;
 import javax.microedition.media.control.GUIControl;
 import javax.microedition.media.control.VideoControl;
-import javax.microedition.shell.MicroActivity;
+import javax.microedition.shell.J2meHost;
 import javax.microedition.util.ContextHolder;
 
 public class CameraPlayer extends BasePlayer implements VideoControl, Layer {
@@ -202,11 +202,11 @@ public class CameraPlayer extends BasePlayer implements VideoControl, Layer {
 	}
 
 	private void attachDirectVideo() {
-		MicroActivity activity = ContextHolder.getActivity();
-		if (activity == null) {
+		J2meHost host = ContextHolder.getHost();
+		OverlayView view = host == null ? null : host.getOverlayView();
+		if (view == null) {
 			return;
 		}
-		OverlayView view = activity.binding.overlayView;
 		overlayView = view;
 		view.post(() -> view.addLayer(this, 0));
 	}

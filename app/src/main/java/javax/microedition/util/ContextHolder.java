@@ -279,6 +279,11 @@ public class ContextHolder {
 	}
 
 	public static void vibratePeriodically(int durationOn, int durationOff) {
+		// The embedded host accepts timed pulses only. Keep the device vibrator host-owned.
+		J2meHost host = getHost();
+		if (host != null && host.requestVibration(durationOn)) {
+			return;
+		}
 		if (!vibrationEnabled) {
 			return;
 		}

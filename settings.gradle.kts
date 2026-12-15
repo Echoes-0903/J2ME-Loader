@@ -26,9 +26,9 @@ include(":dexlib", ":j2me-lib")
 if (!gradle.startParameter.projectProperties.containsKey("j2meEmbeddingBuild")) {
     include(":app")
 }
-if (gradle.startParameter.projectProperties.keySet().any { it in ['j2mePluginExport', 'j2mePluginProbe'] }) {
-    include ':j2me-plugin-api', ':j2me-plugin'
+if (gradle.startParameter.projectProperties.keys.any { it == "j2mePluginExport" || it == "j2mePluginProbe" }) {
+    include(":j2me-plugin-api", ":j2me-plugin")
 }
-if (gradle.startParameter.projectProperties.containsKey('j2mePluginProbe')) {
-    include ':j2me-plugin-probe'
+if (gradle.startParameter.projectProperties.containsKey("j2mePluginProbe")) {
+    include(":j2me-plugin-probe")
 }

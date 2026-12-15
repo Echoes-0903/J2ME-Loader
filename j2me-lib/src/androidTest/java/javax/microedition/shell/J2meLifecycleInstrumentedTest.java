@@ -255,7 +255,7 @@ public class J2meLifecycleInstrumentedTest {
 
     @Test public void ignoredHostVibrationsNeverFallBackToAndroidVibrator() throws Exception {
         Application application = (Application) ContextHolder.getAppContext();
-        Field vibrator = ContextHolder.class.getDeclaredField("vibrator");
+        Field vibrator = ContextHolder.class.getDeclaredField("vibrationController");
         vibrator.setAccessible(true);
         Object previousVibrator = vibrator.get(null);
         vibrator.set(null, null);
@@ -271,6 +271,7 @@ public class J2meLifecycleInstrumentedTest {
         ignoreVibrationRequests = true;
         try {
             assertTrue(ContextHolder.vibrate(600));
+            ContextHolder.vibratePeriodically(100, 100);
             assertTrue(ContextHolder.vibrate(0));
             session.pause();
             awaitState(J2meSession.State.PAUSED);

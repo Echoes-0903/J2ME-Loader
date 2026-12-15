@@ -8,11 +8,11 @@ import android.app.Activity;
 
 import java.util.List;
 
-import ru.woesss.j2me.mmapi.Plugin;
-
 import javax.microedition.lcdui.Alert;
 import javax.microedition.lcdui.Displayable;
 import javax.microedition.lcdui.overlay.OverlayView;
+
+import ru.woesss.j2me.mmapi.Plugin;
 
 /** Host services needed by the MIDP runtime. The host does not have to extend MicroActivity. */
 public interface J2meHost {

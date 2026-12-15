@@ -15,40 +15,41 @@ def buildSoundFont = tasks.register('buildSoundFont') {
     def nativeBuild = layout.buildDirectory.dir('soundfont-cmake')
     inputs.dir(source)
     inputs.property('cmakeVersion', soundFontCmake)
-    inputs.property('ndkVersion', providers.gradleProperty('j2meNdkVersion').getOrElse(NDK_VERSION))
+    inputs.property('ndkVersion', providers.gradleProperty('j2meNdkVersion').getOrElse(libs.versions.ndk.get()))
     outputs.dir(soundFontJni)
     outputs.dir(soundFontAssets)
     doLast {
-        def sdk = android.sdkDirectory
+        def sdk = androidComponents.sdkComponents.sdkDirectory.get().asFile
         def executableSuffix = System.getProperty('os.name').startsWith('Windows') ? '.exe' : ''
         def cmake = new File(sdk, "cmake/${soundFontCmake}/bin/cmake${executableSuffix}")
         def ninja = new File(cmake.parentFile, "ninja${executableSuffix}")
         def ndk = new File(sdk, "ndk/${android.ndkVersion}")
         def jni = new File(soundFontJni.get().asFile, 'arm64-v8a')
-        exec {
+        project.providers.exec {
             commandLine cmake, '-S', source.asFile, '-B', nativeBuild.get().asFile, '-G', 'Ninja',
                     "-DCMAKE_MAKE_PROGRAM=${ninja}", "-DCMAKE_TOOLCHAIN_FILE=${ndk}/build/cmake/android.toolchain.cmake",
                     '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-23', '-DCMAKE_BUILD_TYPE=Release',
                     "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${jni}",
                     "-DJ2ME_FLUID_LICENSE_DIR=${new File(soundFontAssets.get().asFile, 'licenses')}"
-        }
-        exec {
+        }.result.get()
+        project.providers.exec {
             commandLine cmake, '--build', nativeBuild.get().asFile, '--target', 'j2me_soundfont'
-        }
+        }.result.get()
     }
 }
 
 android {
     namespace 'ru.playsoftware.j2meloader'
-    compileSdk COMPILE_SDK
-    ndkVersion = project.findProperty('j2meNdkVersion')?.toString() ?: NDK_VERSION
+    compileSdk = libs.versions.compileSdk.get().toInteger()
+    ndkVersion = project.findProperty('j2meNdkVersion')?.toString() ?: libs.versions.ndk.get()
 
     defaultConfig {
         // The embedding AAR targets modern hosts; NDK r27 no longer supports android-14.
         minSdk 21
-        targetSdk TARGET_SDK
+        targetSdk = libs.versions.targetSdk.get().toInteger()
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField 'boolean', 'FULL_EMULATOR', 'true'
+        buildConfigField 'String', 'VERSION_NAME', '"' + j2mePublishedVersion + '"'
         resValue 'string', 'app_name', 'J2ME Runtime'
         consumerProguardFiles 'consumer-rules.pro'
         ndk {
@@ -76,6 +77,9 @@ android {
         main {
             java.srcDirs = ['src/main/java', '../app/src/main/java', '../dexlib/src/main/java']
             java.include 'javax/**'
+            java.include 'mmpp/**'
+            java.include 'ru/woesss/j2me/micro3d/**'
+            java.include 'ru/woesss/util/zip/**'
             java.include 'com/**'
             java.include 'org/**'
             java.include 'ru/woesss/j2me/jar/**'
@@ -100,7 +104,14 @@ android {
             java.include 'ru/playsoftware/j2meloader/util/XmlUtils.java'
             java.include 'ru/playsoftware/j2meloader/filepicker/FilteredFilePickerActivity.java'
             java.exclude 'javax/microedition/shell/MicroActivity.java'
-            java.exclude 'ru/playsoftware/j2meloader/applist/**'
+            java.include 'ru/playsoftware/j2meloader/applist/AppItemLayout.java'
+            java.include 'ru/playsoftware/j2meloader/applist/AppListEntry.java'
+            java.exclude 'ru/playsoftware/j2meloader/applist/AppFolder.java'
+            java.exclude 'ru/playsoftware/j2meloader/applist/AppItem.java'
+            java.exclude 'ru/playsoftware/j2meloader/applist/AppListModel.java'
+            java.exclude 'ru/playsoftware/j2meloader/applist/AppsList*.java'
+            java.exclude 'ru/woesss/j2me/mmapi/synth/**'
+            java.exclude 'ru/woesss/j2me/mmapi/control/**'
             java.exclude 'ru/playsoftware/j2meloader/appsdb/**'
             java.exclude 'ru/playsoftware/j2meloader/base/**'
             java.exclude 'ru/playsoftware/j2meloader/crashes/**'
@@ -109,10 +120,10 @@ android {
             java.exclude 'ru/playsoftware/j2meloader/storage/**'
             java.exclude 'ru/playsoftware/j2meloader/EmulatorApplication.java'
             java.exclude 'ru/playsoftware/j2meloader/MainActivity.java'
-            java.exclude 'ru/playsoftware/j2meloader/config/ConfigActivity.java'
+            java.exclude 'ru/playsoftware/j2meloader/config/*Activity.java'
             java.exclude 'ru/playsoftware/j2meloader/config/EditNameDialog.java'
             java.exclude 'ru/playsoftware/j2meloader/config/LoadProfileDialog.java'
-            java.exclude 'ru/playsoftware/j2meloader/config/ProfilesActivity.java'
+            java.exclude 'ru/playsoftware/j2meloader/config/KeyboardLayoutView.java'
             java.exclude 'ru/playsoftware/j2meloader/config/ProfilesAdapter.java'
             java.exclude 'ru/playsoftware/j2meloader/config/SaveProfileDialog.java'
             java.exclude 'ru/playsoftware/j2meloader/config/ShaderTuneDialog.java'
@@ -127,8 +138,8 @@ android {
                 java.exclude 'javax/microedition/shell/ExternalVideoOutput.java'
             }
             res.srcDirs = ['../app/src/main/res']
-            assets.srcDirs = ['../app/src/main/assets', soundFontAssets]
-            jniLibs.srcDir soundFontJni
+            assets.srcDirs = ['../app/src/main/assets', soundFontAssets.get().asFile]
+            jniLibs.srcDir soundFontJni.get().asFile
         }
     }
 
@@ -143,7 +154,13 @@ android {
         }
     }
 
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
+
     buildFeatures {
+        resValues = true
         buildConfig true
         viewBinding true
     }
@@ -167,7 +184,8 @@ dependencies {
     }
     def cameraxVersion = '1.4.2'
 
-    api 'androidx.appcompat:appcompat:1.6.1'
+    api libs.androidx.activity
+    api libs.androidx.appcompat
     api 'com.google.android.material:material:1.9.0'
     api 'androidx.preference:preference:1.2.0'
 
@@ -176,7 +194,7 @@ dependencies {
 
     api 'io.reactivex.rxjava2:rxandroid:2.1.1'
     api 'net.lingala.zip4j:zip4j:2.10.0'
-    api 'org.ow2.asm:asm:9.8'
+    api libs.asm
 
     api('com.github.nikita36078:pngj:2.2.3') {
         transitive = false

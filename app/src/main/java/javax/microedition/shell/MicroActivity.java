@@ -77,6 +77,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Objects;
 
 import javax.microedition.lcdui.Alert;
@@ -99,6 +100,8 @@ import ru.playsoftware.j2meloader.config.Config;
 import ru.playsoftware.j2meloader.databinding.ActivityMicroBinding;
 import ru.playsoftware.j2meloader.util.AppUtils;
 import ru.playsoftware.j2meloader.util.Constants;
+import ru.woesss.j2me.mmapi.Plugin;
+import ru.woesss.j2me.mmapi.synth.SynthPluginFactory;
 import ru.playsoftware.j2meloader.util.LogUtils;
 
 public class MicroActivity extends AppCompatActivity implements J2meHost {
@@ -741,8 +744,9 @@ public class MicroActivity extends AppCompatActivity implements J2meHost {
 		return appName;
 	}
 
-	public void loadMediaPlugins(java.util.List<ru.woesss.j2me.mmapi.Plugin> plugins) {
-		ru.woesss.j2me.mmapi.synth.SynthPluginFactory.loadPlugins(plugins);
+	@Override
+	public void loadMediaPlugins(List<Plugin> plugins) {
+		SynthPluginFactory.loadPlugins(plugins);
 	}
 
 	@Override

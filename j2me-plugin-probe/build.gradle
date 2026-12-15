@@ -4,12 +4,14 @@ plugins {
 
 android {
     namespace 'com.ponyemu.j2me.probe'
-    compileSdk COMPILE_SDK
+    compileSdk = libs.versions.compileSdk.get().toInteger()
+
+    buildFeatures { buildConfig = true }
 
     defaultConfig {
         applicationId 'com.ponyemu.j2me.probe'
         minSdk 24
-        targetSdk TARGET_SDK
+        targetSdk = libs.versions.targetSdk.get().toInteger()
         buildConfigField 'String', 'PLUGIN_SHA256',
                 '"' + providers.gradleProperty('j2meProbePluginSha256').getOrElse('') + '"'
     }
@@ -22,7 +24,7 @@ android {
         }
     }
 
-    sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/probeAssets')
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/probeAssets').get().asFile
 }
 
 dependencies {
@@ -31,12 +33,10 @@ dependencies {
 
 evaluationDependsOn(':j2me-lib')
 def j2meJava = project(':j2me-lib').tasks.named('compileReleaseJavaWithJavac', JavaCompile)
-def androidSdk = androidComponents.sdkComponents.sdkDirectory
+def androidSdk = androidComponents.sdkComponents.bootClasspath
 def compileProbe = tasks.register('compileProbeMidlet', JavaCompile) {
     source fileTree('fixture') { include '*.java' }
-    classpath = files(j2meJava.flatMap { it.destinationDirectory }, androidSdk.map {
-        it.file("platforms/android-${COMPILE_SDK}/android.jar")
-    })
+    classpath = files(j2meJava.flatMap { it.destinationDirectory }, androidSdk)
     options.release = 8
     destinationDirectory = layout.buildDirectory.dir('classes/probeMidlet')
 }
