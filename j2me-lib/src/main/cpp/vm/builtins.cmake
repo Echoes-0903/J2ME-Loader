@@ -522,6 +522,73 @@ static void nj_gc_mark_object(nj_vm *vm, nj_object *o);]=]
     nj_gc_mark_roots(vm);
     if (runtime->marked_reference) nj_gc_clear_weak(vm);]=])
 
+adapt_builtin(gfx/nj_gfx
+    "#define NJ_GFX_BLIT_GROUP 8" [=[#include "android_blit.h"
+#define NJ_GFX_BLIT_GROUP 8]=]
+    "            nj_u4 probe[NJ_GFX_BLIT_GROUP];"
+    [=[            if (!opaque && n >= 4 && image_height > 0 &&
+                ((uintptr_t)src <= (uintptr_t)dst
+                    ? (uintptr_t)dst - (uintptr_t)src >= (nj_u8)src_stride_bytes * image_height
+                    : (uintptr_t)src - (uintptr_t)dst >= (nj_u8)g->surf->stride * g->surf->height)) {
+                android_sprite_row(dp, sp, 0, n, 4);
+                continue;
+            }
+            nj_u4 probe[NJ_GFX_BLIT_GROUP];]=]
+    "                /* Rotated sprites often have runs"
+    [=[                if (grouped_width >= 4 && step == -4) {
+                    android_sprite_row(dp, src, off, n, -4);
+                    continue;
+                }
+                /* Rotated sprites often have runs]=])
+
+# Reuse the Graphics view for a run of built-in sprites. A Java paint
+# callback may change the clip, target or translation, so end the run there.
+adapt_builtin(midp/nj_lib_game
+    [=[NJFN(sprite_paint)
+{
+    nj_ref self = NJ_THIS(args);
+    nj_ref gobj = NJ_ARG_REF(args, 0);
+    nj_ref imgref;
+    nj_surface scratch;]=]
+    [=[static nj_status android_sprite(nj_vm *vm, nj_ref self, nj_ref gobj,
+                                nj_gfx *batch, nj_surface *scratch);
+NJFN(sprite_paint)
+{
+    nj_surface scratch;
+    nj_gfx batch = {0};
+    return android_sprite(vm, NJ_THIS(args), NJ_ARG_REF(args, 0), &batch, &scratch);
+}
+
+static nj_status android_sprite(nj_vm *vm, nj_ref self, nj_ref gobj,
+                                nj_gfx *batch, nj_surface *scratch)
+{
+    nj_ref imgref;]=]
+    [=[    if (!nj_midp_gfx_load(vm, gobj, &g, &scratch)) {
+        return vm->exception ? NJ_ERR : NJ_OK;
+    }
+
+    /*
+     * Cheap rejection]=]
+    [=[    if (!batch->surf && !nj_midp_gfx_load(vm, gobj, batch, scratch))
+        return vm->exception ? NJ_ERR : NJ_OK;
+    g = *batch;
+
+    /*
+     * Cheap rejection]=]
+    "    for (i = n - 1; i >= 0; i--) {"
+    [=[    nj_class *sprite = nj_class_lookup(vm, NJ_C_SPRITE);
+    nj_surface scratch;
+    nj_gfx batch = {0};
+    for (i = n - 1; i >= 0; i--) {]=]
+    "        gv[0].r = gobj;"
+    [=[        if (layer->cls == sprite) {
+            st = android_sprite(vm, layer, gobj, &batch, &scratch);
+            if (st != NJ_OK) break;
+            continue;
+        }
+        batch.surf = NULL;
+        gv[0].r = gobj;]=])
+
 adapt_builtin(core/nj_interp
     [=[#include "nj_internal.h"]=]
     [=[#include "nj_internal.h"
@@ -582,6 +649,8 @@ adapt_builtin(core/nj_interp
 
 # Link only compiled exits in the same method. Executable mappings stay RX.
 adapt_builtin(core/nj_jit
+    # Keep the compiler's machine-code buffer out of every native invocation.
+    "static nj_jit_entry *jit_compile(" "static __attribute__((noinline)) nj_jit_entry *jit_compile("
     # Keep map allocation and block analysis off the per-site probe's stack.
     "static nj_u2 *jit_map_for(" "static __attribute__((noinline)) nj_u2 *jit_map_for("
     "    if (m == jit->cur_method) return jit->cur_map;" ""
@@ -594,17 +663,32 @@ static __attribute__((noinline)) int android_probe_hot(nj_vm *, const nj_method 
         nj_u4, nj_u4, nj_u2 *, nj_jit_ticket *);
 #endif
 
-int nj_jit_probe(]=]
-    # A refused site stays refused until its method map is discarded. Keep
-    # the normal probe (and its stack frame) off this common negative path.
+__attribute__((always_inline)) int nj_jit_probe(]=]
+    "static int jit_guard(" "static inline __attribute__((always_inline)) int jit_guard("
+    # Resolve current-map hits inline. Slot reuse still requires checking
+    # the method and PC before publishing a guarded ticket.
     [=[    const nj_method *m;
     nj_u2 *cell, v;
     nj_u2 *map;]=] ""
     "    ticket->entry = NULL;"
-    [=[    if (fr->m == jit->cur_method && jit->cur_map && !jit->allocation_backoff &&
-        jit->cur_map[pc] == JIT_CELL_REFUSED) {
-        JIT_DETAIL(jit, negative_hits);
-        return 0;
+    [=[    if (fr->m == jit->cur_method && jit->cur_map && !jit->allocation_backoff) {
+        nj_u2 *cell = jit->cur_map + pc;
+        nj_u2 v = *cell;
+        if (v == JIT_CELL_REFUSED) {
+            JIT_DETAIL(jit, negative_hits);
+            return 0;
+        }
+        if ((v & JIT_CELL_COMPILED) && jit->mode == NJ_JIT_MODE_EXECUTE) {
+            nj_u4 slot = v & JIT_CELL_SLOT_MASK;
+            nj_jit_entry *e = &jit->entries[slot];
+            if (e->code && e->method == fr->m && e->pc == pc && !jit->code_refused[slot]) {
+                JIT_DETAIL(jit, code_hits);
+                if (!jit_guard(jit, &e->block, fr, sp, budget)) return 0;
+                ticket->entry = e;
+                ticket->cell = cell;
+                return 1;
+            }
+        }
     }
     return android_probe_candidate(vm, fr, pc, sp, budget, ticket);
 }
@@ -684,6 +768,13 @@ static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budg
     "            *sp = incoming;
             return chain.done;"
     "        return completed;" "        return chain.done + completed;")
+
+# Allow Clang to inline hot probes into the interpreter without combining
+# the rest of the embedded VM into the same optimization unit.
+set_source_files_properties(
+    "${CMAKE_CURRENT_BINARY_DIR}/android_nj_interp.c"
+    "${CMAKE_CURRENT_BINARY_DIR}/android_nj_jit.c"
+    PROPERTIES COMPILE_OPTIONS "-flto=thin")
 
 adapt_builtin(core/nj_jit_arm64
     "    int fp_used;" "    int fp_used, linkable;"
