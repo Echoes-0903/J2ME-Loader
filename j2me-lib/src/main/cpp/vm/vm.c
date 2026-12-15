@@ -44,11 +44,12 @@ static void log_stats(nj_vm *vm) {
     nj_jit_stats stats;
     if (nj_jit_get_stats(vm, &stats)) {
         __android_log_print(ANDROID_LOG_DEBUG, "J2meVm",
-                "ARM64 JIT compiled=%llu executed=%llu bytecodes=%llu faults=%llu code=%zu evicted=%llu maps_evicted=%llu",
+                "ARM64 JIT compiled=%llu executed=%llu bytecodes=%llu faults=%llu code=%zu evicted=%llu maps_evicted=%llu total_bytecodes=%llu collections=%u",
                 (unsigned long long)stats.compiled_blocks, (unsigned long long)stats.executed_blocks,
                 (unsigned long long)stats.bytecodes, (unsigned long long)stats.faults,
                 (size_t)stats.code_bytes, (unsigned long long)stats.code_evictions,
-                (unsigned long long)stats.method_map_evictions);
+                (unsigned long long)stats.method_map_evictions,
+                (unsigned long long)vm->insns, (unsigned)vm->heap.gc_count);
     }
 }
 

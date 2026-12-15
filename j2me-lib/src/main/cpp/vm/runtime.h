@@ -15,6 +15,8 @@ typedef struct {
     int frozen;
     int guest_paused;
     int jit_failed;
+    nj_class *reference_class;
+    int marked_reference;
 } Runtime;
 
 void android_media_init(Runtime *runtime);

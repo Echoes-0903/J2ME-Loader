@@ -6,6 +6,20 @@
 // Read the live VM fields so no heap, static slot or object address is baked into code.
 enum { A64_VM = 6 };
 
+// SCVTF uses round-to-nearest. FCVTZS truncates and saturates, mapping NaN to zero.
+static void android_convert(a64_writer *w, unsigned op, int top) {
+    int slot = top - A64_SLOT_BYTES;
+    if (op == 0x86) {
+        a64_load(w, A64_T0, A64_SP_ARG, slot, 0);
+        a64_u32(w, 0x1e220000u | (A64_T0 << 5) | A64_F0); // scvtf s0, w9
+        a64_mem(w, A64_F0, A64_SP_ARG, slot, 0, 1, 0);
+    } else {
+        a64_mem(w, A64_F0, A64_SP_ARG, slot, 0, 1, 1);
+        a64_u32(w, 0x1e380000u | (A64_F0 << 5) | A64_T0); // fcvtzs w9, s0
+        a64_store(w, A64_T0, A64_SP_ARG, slot, 0);
+    }
+}
+
 static void android_static(a64_writer *w, const a64_bytecode *b, int top) {
     const nj_field *f = b->field;
     int sign;

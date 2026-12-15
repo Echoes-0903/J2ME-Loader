@@ -349,7 +349,37 @@ nj_status nj_vm_monitor_wait(nj_vm *vm, nj_thread *t, nj_ref obj, nj_s8 timeout_
     [=[    if (take_interrupt(vm, t)) return nj_throw(vm, "java/lang/InterruptedException", NULL);
     t->wait_depth = t->mon_depth[i];]=])
 
+# The mark traversal already visits every superclass of each reachable instance.
+# Only scan the arena for weak referents if a Reference survived marking.
+adapt_builtin(core/nj_heap
+    "static void nj_gc_mark_object(nj_vm *vm, nj_object *o);"
+    [=[#include "runtime.h"
+static void nj_gc_mark_object(nj_vm *vm, nj_object *o);]=]
+    [=[int weak = strcmp(c->name, "java/lang/ref/Reference") == 0;]=]
+    [=[Runtime *runtime = vm->port->ud;
+            int weak = c == runtime->reference_class;
+            if (weak) runtime->marked_reference = 1;]=]
+    [=[    nj_gc_mark_roots(vm);
+    nj_gc_clear_weak(vm);]=]
+    [=[    Runtime *runtime = vm->port->ud;
+    runtime->reference_class = nj_class_lookup(vm, "java/lang/ref/Reference");
+    runtime->marked_reference = 0;
+    nj_gc_mark_roots(vm);
+    if (runtime->marked_reference) nj_gc_clear_weak(vm);]=])
+
 adapt_builtin(core/nj_interp
+    # Fast path for initialized, unsynchronized static Java methods. Keep the normal frame and unwind path.
+    "if (op != 0xb8 && e->kind == NJ_LINK_METHOD_STATIC) {"
+    [=[if (op == 0xb8 && e->kind == NJ_LINK_METHOD_STATIC && target->code &&
+                target->owner->state == NJ_CLASS_READY && !(target->flags & NJ_ACC_SYNCHRONIZED)) {
+                total = target->arg_slots;
+                if (sp - stack < total) THROW("java/lang/VerifyError", "operand stack underflow");
+                SAVE();
+                if (nj_frame_push(vm, th, target, sp - total, total) != NJ_OK) goto do_unwind;
+                RELOAD();
+                DISPATCH();
+            }
+            if (op != 0xb8 && e->kind == NJ_LINK_METHOD_STATIC) {]=]
     # Only publish pc/sp for class initialization if it can still run Java.
     "if (njgf_e_->kind == NJ_LINK_FIELD_STATIC) {"
     "if (njgf_e_->kind == NJ_LINK_FIELD_STATIC && njgf_f_->owner->state != NJ_CLASS_READY) {"
@@ -373,6 +403,18 @@ adapt_builtin(core/nj_interp
 
 # Android's ARM64 blocks take the live VM in x3 in addition to the standard arguments.
 adapt_builtin(core/nj_jit
+    # Keep frequently called methods resident without increasing the executable page budget.
+    "    nj_u4 pc;" "    nj_u4 pc, last_use;"
+    "    nj_u1 code_next[JIT_CODE_SETS];" ""
+    "    way = jit->code_next[set];" "    way = 0;"
+    "        if (!jit->entries[set * NJ_JIT_CACHE_WAYS + i].code) { way = i; break; }"
+    [=[        nj_jit_entry *ways = &jit->entries[set * NJ_JIT_CACHE_WAYS];
+        if (!ways[i].code) { way = i; break; }
+        if (jit->usage_tick - ways[i].last_use > jit->usage_tick - ways[way].last_use) way = i;]=]
+    "    jit->code_next[set] = (nj_u1)((way + 1u) % NJ_JIT_CACHE_WAYS);" ""
+    "    memcpy(&fn, &e->code, sizeof(fn));"
+    [=[    e->last_use = jit->usage_tick;
+    memcpy(&fn, &e->code, sizeof(fn));]=]
     "nj_jit_fn fn;" "nj_u4 (*fn)(nj_value *, nj_value *, nj_u4, nj_vm *);"
     "fn(incoming, fr->locals, budget)" "fn(incoming, fr->locals, budget, vm)")
 
@@ -394,6 +436,22 @@ static void a64_emit(a64_writer]=]
     return b->op == 0x6cu || b->op == 0x70u;
 }]=] ""
     "        if (a64_terminates(&b)) break;" ""
+
+    # Single-slot conversions. Use the same saved FPCR as for arithmetic.
+    [=[    case 0x76:
+        b->need = 1;]=]
+    [=[    case 0x86: case 0x8b: case 0x76:
+        b->need = 1;]=]
+    [=[    switch (b->op) {
+    case 0x62:]=]
+    [=[    switch (b->op) {
+    case 0x86: case 0x8b:
+    case 0x62:]=]
+    [=[    case 0x91: case 0x92: case 0x93:
+        a64_load]=]
+    [=[    case 0x86: case 0x8b: android_convert(w, op, top); return;
+    case 0x91: case 0x92: case 0x93:
+        a64_load]=]
 
     # Never run class initializers in generated code.
     "case 0xb4: /* getfield */"
