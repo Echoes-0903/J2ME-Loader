@@ -6,14 +6,15 @@
 
 // W7, W8, W14 and W15 are caller-saved and unused by the leaf block emitter.
 // A single mapping across both arms of a branch avoids moves at joins.
-// Outside loops, require use in multiple blocks to offset the entry/exit cost.
+// Outside loops, pin repeated uses across branches or inlined calls.
 static unsigned android_block_locals(a64_writer *w, const a64_bytecode *ins,
                                      const nj_u1 *labels, unsigned n, int loop) {
     static const unsigned regs[] = {7, 8, 14, 15};
     unsigned seen = 0, prior = 0, crossing = 0;
     unsigned uses[32] = {0}, excluded = 0, modified = 0, spills = 0;
     for (unsigned i = 0; i < n; ++i) {
-        if (i && (labels[i] || ins[i - 1].branch)) prior = seen;
+        if (i && (labels[i] || ins[i - 1].branch || ins[i - 1].callee_insns))
+            prior = seen;
         unsigned op = ins[i].op, slot = ins[i].local;
         if (slot >= 32) continue;
         if (op == 0x15 || op == 0x36 || op == 0x84) {
@@ -55,6 +56,24 @@ static void android_transfer_locals(a64_writer *w, int store) {
 
 static unsigned android_local_reg(const a64_writer *w, unsigned slot) {
     return slot < 32 ? w->local_reg[slot] : 0;
+}
+
+// A guarded getter or table lookup must still see the caller's original
+// operands on failure. Forward only its successful result, after all guards.
+static int android_int_call(const a64_bytecode *b) {
+    return b->callee_insns && b->op != 0xb5 &&
+           (b->op != 0xb4 || (b->field->ptype != NJ_PT_OBJECT && b->field->ptype != NJ_PT_FLOAT));
+}
+
+static void android_result(a64_writer *w, const a64_bytecode *store, unsigned reg,
+                           int offset) {
+    if (!store) {
+        a64_store(w, reg, A64_SP_ARG, offset, 0);
+        return;
+    }
+    unsigned dst = android_local_reg(w, store->local);
+    if (dst) a64_u32(w, 0x2a0003e0u | (reg << 16) | dst); // mov Wdst, Wreg
+    else a64_store(w, reg, A64_LOCALS_ARG, store->local * A64_SLOT_BYTES, 0);
 }
 
 static int android_emit_local(a64_writer *w, const a64_bytecode *b, int top) {

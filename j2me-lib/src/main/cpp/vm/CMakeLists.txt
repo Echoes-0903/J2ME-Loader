@@ -20,6 +20,7 @@ add_library(j2me_vm SHARED vm.c "${lz4_SOURCE_DIR}/lib/lz4.c" ${runtime} "${nano
 target_include_directories(j2me_vm PRIVATE "${lz4_SOURCE_DIR}/lib" "${CMAKE_CURRENT_SOURCE_DIR}" "${nano}/include" "${nano}/src/core" "${nano}/src/midp" "${nano}/src/gfx")
 target_compile_definitions(j2me_vm PRIVATE NJ_PIXFMT=2 NJ_ENABLE_JIT=1 NJ_ENABLE_JPEG=1
     # Keep active game methods and their compiled blocks resident across frames.
+    NJ_JIT_MAX_BLOCK_INSNS=128 NJ_JIT_MAX_FAULTS=16
     NJ_JIT_CACHE_ENTRIES=256 NJ_JIT_CACHE_WAYS=4
     NJ_JIT_METHOD_ENTRIES=512 NJ_JIT_METHOD_ARENA_BYTES=262144 NJ_JIT_HOT_THRESHOLD=128
     NJ_ENABLE_AMR=0 NJ_ENABLE_SYSTEM_AMR=0 NJ_ENABLE_VIDEO=0 NJ_ENABLE_MP3=0

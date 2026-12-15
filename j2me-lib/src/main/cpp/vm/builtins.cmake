@@ -710,6 +710,7 @@ static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budg
     struct nj_jit *jit = vm->jit;
     /* Probe-only mode records]=]
     "    nj_u4 pc;" "    nj_u4 pc, last_use;
+    nj_u1 hot_exit, streak;
     struct nj_jit_entry *links[NJ_JIT_MAX_EXITS];"
     "    nj_u1 code_next[JIT_CODE_SETS];" "    nj_u4 clock;"
     "        const nj_jit_entry *e = &jit->entries[i];"
@@ -751,7 +752,7 @@ static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budg
     memcpy(&fn, &e->code, sizeof(fn));"
     [=[    r = fn(incoming, fr->locals, budget);
     JIT_COUNT(jit, executed_blocks, 1u);]=]
-    [=[    AndroidChain chain = {android_finish, vm, fr, e, incoming, 0, 1};
+    [=[    AndroidChain chain = {android_finish, vm, fr, e, incoming, 0, 1, NULL};
     r = fn((uintptr_t)incoming, fr->locals, budget, &chain);
     JIT_COUNT(jit, executed_blocks, chain.blocks);
     JIT_COUNT(jit, bytecodes, chain.done);
@@ -767,7 +768,10 @@ static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budg
             return 0u;"
     "            *sp = incoming;
             return chain.done;"
-    "        return completed;" "        return chain.done + completed;")
+    "        return completed;" "        return chain.done + completed;"
+    "        *sp = incoming + e->block.exits[which].sp_delta;"
+    [=[        *sp = incoming + e->block.exits[which].sp_delta;
+        if (chain.promote) android_promote(jit, chain.promote);]=])
 
 # Allow Clang to inline hot probes into the interpreter without combining
 # the rest of the embedded VM into the same optimization unit.
@@ -777,7 +781,38 @@ set_source_files_properties(
     PROPERTIES COMPILE_OPTIONS "-flto=thin")
 
 adapt_builtin(core/nj_jit_arm64
-    "    int fp_used;" "    int fp_used, linkable;"
+    "    int fp_used;" "    int fp_used, linkable, inlined;
+    nj_u4 cold_pc, inverted;"
+    # Preserve the original 64-instruction / 12-fault baseline. Only a
+    # profiled edge may extend the window or skip a cold arm.
+    "nj_u4 pc, a64_scan *s)" "nj_u4 pc, a64_scan *s, nj_u4 trace, nj_u4 end)"
+    "    if (!a64_scan_build(vm, m, pc, &scan)) return 0;"
+    "    if (!a64_scan_build(vm, m, pc, &scan, 0, m->code_len)) return 0;"
+    "    if (capacity > NJ_JIT_MAX_CODE_BYTES) capacity = NJ_JIT_MAX_CODE_BYTES;
+    if (!a64_scan_build(vm, m, pc, &scan, 0, m->code_len))"
+    "    if (capacity > NJ_JIT_MAX_CODE_BYTES) capacity = NJ_JIT_MAX_CODE_BYTES;
+    if (!a64_scan_build(vm, m, pc, &scan, trace, end))"
+    "while (pos < m->code_len && n < NJ_JIT_MAX_BLOCK_INSNS)"
+    "while (pos < end && n < NJ_JIT_MAX_BLOCK_INSNS)"
+    "        if (b.guarding && nfaults >= NJ_JIT_MAX_FAULTS) break;"
+    [=[        if (b.guarding && nfaults >= (trace ? NJ_JIT_MAX_FAULTS : 12u)) break;
+        if (b.branch && b.target == trace && trace > pos + b.length) {
+            nj_u4 cold = pos + b.length;
+            b.length = trace - pos;
+            if (b.branch == 1) {
+                // Negate the condition. The old fallthrough is now a side exit.
+                s->inverted = n + 1u;
+                s->cold_pc = b.target = cold;
+            }
+        }]=]
+    "        if (a64_is_fp(&b)) s->fp_used = 1;"
+    "        if (b.callee_insns) s->inlined = 1;
+        if (a64_is_fp(&b)) s->fp_used = 1;"
+    "    if (n == 0u) return 0;"
+    "    if (n == 0u || (trace && (pos != end || loop))) return 0;"
+    "    a64_branch_cond(w, cond, kind, target);"
+    "    if (s->inverted == insn + 1u) cond ^= 1u;
+    a64_branch_cond(w, cond, kind, target);"
     "    s->block.size = 0u;" [=[    s->block.size = 0u;
     for (i = 0; i < s->block.nexits; ++i) {
         nj_u4 dst = pc + s->block.exits[i].pc_off;
@@ -831,13 +866,20 @@ static int a64_decode(nj_vm]=]
     "            } else if (b.target == pos) {"
     "            } else if (b.target == pos && !android_return(b.op)) {"
     "        if (s->jump_target[i] >= s->end) {"
-    "        if (s->jump_target[i] >= s->end || android_return(s->ins[insn].op)) {"
+    "        if (s->jump_target[i] >= s->end || s->jump_target[i] == s->cold_pc || android_return(s->ins[insn].op)) {"
 
     # Compute forward facts only for actual code generation.
-    "int nj_arm64_compile(nj_vm *vm,"
+    "int nj_arm64_compile(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u1 *buf,"
     [=[#include "android_flow.h"
 
-int nj_arm64_compile(nj_vm *vm,]=]
+int nj_arm64_compile(nj_vm *vm, const nj_method *m, nj_u4 pc,
+                     nj_u1 *buf, nj_size capacity, nj_jit_block *out)
+{
+    return android_compile_path(vm, m, pc, 0, m ? m->code_len : 0, buf, capacity, out);
+}
+
+int android_compile_path(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 trace, nj_u4 end,
+                         nj_u1 *buf,]=]
     "    if (!a64_emit_block(&w, &scan, capacity)) return 0;"
     "    android_flow(&scan);
     if (!a64_emit_block(&w, &scan, capacity)) return 0;"
@@ -851,7 +893,7 @@ int nj_arm64_compile(nj_vm *vm,]=]
     # The execution budget counts the call and the callee, including on
     # fault exits and back edges. The scan arrays still index caller PCs.
     "    unsigned n = 0u;" "    unsigned n = 0u, cost = 0u;"
-    "        s->ins[n] = b;" "        if (cost + android_cost(&b) > NJ_JIT_MAX_BLOCK_INSNS) break;
+    "        s->ins[n] = b;" "        if (cost + android_cost(&b) > (trace ? NJ_JIT_MAX_BLOCK_INSNS : 64u)) break;
         s->ins[n] = b;"
     "s->fault_completed[nfaults] = (nj_u1)n;" "s->fault_completed[nfaults] = (nj_u1)cost;"
     "        if (a64_is_fp(&b))" "        cost += android_cost(&b);
@@ -863,10 +905,10 @@ int nj_arm64_compile(nj_vm *vm,]=]
     # Load cached locals before any branch target and commit them through the
     # common epilogue on every exit, including faults and budget exhaustion.
     "    int fp = s->fp_used;" "    int fp = s->fp_used;
-    unsigned spills = s->njumps ? android_block_locals(w, s->ins, s->label, s->n, s->loop) : 0;"
+    unsigned spills = (s->njumps || s->inlined) ? android_block_locals(w, s->ins, s->label, s->n, s->loop) : 0;"
     "    if (fp) reserve += 8u;" "    if (fp || spills || s->linkable) reserve += 4u + 4u * (fp + spills) + 8u * s->linkable;"
     "    if (fp) a64_fp_save(w);" "    if (fp) a64_fp_save(w);
-    if (s->njumps) android_transfer_locals(w, 0);"
+    if (s->njumps || s->inlined) android_transfer_locals(w, 0);"
     [=[        if (fp)
             a64_branch(w, A64_FIX_EPILOGUE, 0u);]=]
     [=[        if (fp || spills || s->linkable)
@@ -889,7 +931,8 @@ int nj_arm64_compile(nj_vm *vm,]=]
     if (android_emit_local(w, b, top)) return;"
 
     "static void a64_emit(a64_writer *w, const a64_bytecode *b, int delta,"
-    "static void a64_emit(a64_writer *w, const a64_bytecode *b, const a64_bytecode *pair, int delta,"
+    "static void a64_emit(a64_writer *w, const a64_bytecode *b, const a64_bytecode *pair,
+                     const a64_bytecode *store, int delta,"
     [=[    a64_load(w, A64_T0, A64_SP_ARG, top - 16, 0);
     a64_load(w, A64_T1, A64_SP_ARG, top - 8, 0);
     a64_r3(w, opcode, A64_T0, A64_T0, A64_T1);]=]
@@ -908,7 +951,9 @@ int nj_arm64_compile(nj_vm *vm,]=]
         a64_load(w, A64_T0, A64_SP_ARG, top - 16, 0);
         a64_load(w, A64_T1, A64_SP_ARG, top - 8, 0);
     }
-    a64_r3(w, opcode, A64_T0, lhs, rhs);]=]
+    unsigned dest = store ? android_local_reg(w, store->local) : 0;
+    a64_r3(w, opcode, dest ? dest : A64_T0, lhs, rhs);
+    if (dest) return;]=]
     "            a64_emit(w, &s->ins[i], s->delta[i], fault);"
     [=[            const a64_bytecode *pair = NULL;
             if (i + 2 < s->n && !s->label[i + 1] && !s->label[i + 2] &&
@@ -917,7 +962,11 @@ int nj_arm64_compile(nj_vm *vm,]=]
                 i += 2;
                 pending += 2 + s->ins[i].callee_insns;
             }
-            a64_emit(w, &s->ins[i], pair, s->delta[i], fault);]=]
+            const a64_bytecode *store = NULL;
+            if (i + 1 < s->n && !s->label[i + 1] && s->ins[i + 1].op == 0x36 &&
+                android_int_call(&s->ins[i])) store = &s->ins[i + 1];
+            a64_emit(w, &s->ins[i], pair, store, s->delta[i], fault);
+            if (store) { ++i; ++pending; }]=]
     "/* bti c */" "/* bti c */
     if (s->linkable) a64_u32(w, 0xaa0303f1u); /* mov x17, x3 */
     a64_load(w, A64_VM, 3, offsetof(AndroidChain, vm), 1);"
@@ -998,5 +1047,12 @@ int nj_arm64_compile(nj_vm *vm,]=]
         a64_store(w, A64_T0, A64_SP_ARG, top - 16, 0);]=]
     [=[a64_mem_sized(w, A64_T0, A64_T2, 0, shift, 1, kind == NJ_ARRAY_T_BYTE || kind == NJ_ARRAY_T_SHORT);
         if (kind == NJ_ARRAY_T_BYTE) android_byte_result(w);
-        a64_store(w, A64_T0, A64_SP_ARG, top - (b->field ? 8 : 16), kind == NJ_ARRAY_T_REF);]=]
+        if (b->field) android_result(w, store, A64_T0, top - 8);
+        else a64_store(w, A64_T0, A64_SP_ARG, top - 16, kind == NJ_ARRAY_T_REF);]=]
+    "a64_store(w, A64_T0, A64_SP_ARG, top - 8, 0);"
+    "android_result(w, store, A64_T0, top - 8);"
+    "a64_store(w, A64_T0, A64_SP_ARG, top - 16, 0);"
+    "android_result(w, store, A64_T0, top - 16);"
+    "a64_store(w, A64_T1, A64_SP_ARG, top - 8, 0);"
+    "android_result(w, store, A64_T1, top - 8);"
     "a64_store(w, A64_T1, A64_T2, 0, 0);" "a64_mem_sized(w, A64_T1, A64_T2, 0, shift, 0, 0);")
