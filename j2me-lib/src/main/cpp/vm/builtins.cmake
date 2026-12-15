@@ -420,20 +420,36 @@ adapt_builtin(core/nj_jit
     "fn(incoming, fr->locals, budget)" "fn(incoming, fr->locals, budget, vm)")
 
 adapt_builtin(core/nj_jit_arm64
+    "    unsigned nfixups;" "    unsigned nfixups;
+    nj_u1 local_reg[32];
+    nj_u4 write_back;"
     "    unsigned local;" "    unsigned local;
     unsigned callee_insns;
-    int index_mask;"
+    int index_mask;
+    int receiver_id;"
     "static int a64_decode(nj_vm"
     [=[#include "android_jit.h"
 
 static int a64_decode(nj_vm]=]
     "    b->local = 0u;" "    b->local = 0u;
     b->callee_insns = 0u;
-    b->index_mask = -1;"
+    b->index_mask = -1;
+    b->receiver_id = -1;"
     "    case 0x00: return 1;"
-    [=[    case 0xb8:
+    [=[    case 0xb6: case 0xb7:
+        return left >= 3 && android_instance(vm, m, ((unsigned)code[1] << 8) | code[2], b);
+    case 0xb8:
         return left >= 3 && android_inline(vm, m, ((unsigned)code[1] << 8) | code[2], b);
     case 0x00: return 1;]=]
+
+    [=[a64_guard_null(w, A64_T0, fault);
+        a64_mem_sized(w, A64_T1, A64_T0, (int)f->offset,]=]
+    [=[android_guard_receiver(w, b, fault);
+        a64_mem_sized(w, A64_T1, A64_T0, (int)f->offset,]=]
+    [=[a64_guard_null(w, A64_T0, fault);
+        if (size == 3) {]=]
+    [=[android_guard_receiver(w, b, fault);
+        if (size == 3) {]=]
 
     # The execution budget counts the call and the callee, including on
     # fault exits and back edges. The scan arrays still index caller PCs.
@@ -447,22 +463,48 @@ static int a64_decode(nj_vm]=]
     "a64_li32(w, A64_T4, (nj_u4)s->n);" "a64_li32(w, A64_T4, s->block.insns);"
     "        ++pending;" "        pending += 1 + s->ins[i].callee_insns;"
 
+    # Load cached locals before the loop label and commit them through the
+    # common epilogue on every exit, including faults and budget exhaustion.
+    "    int fp = s->fp_used;" "    int fp = s->fp_used;
+    unsigned spills = s->loop ? android_loop_locals(w, s->ins, s->n) : 0;"
+    "    if (fp) reserve += 8u;" "    if (fp || spills) reserve += 4u + 4u * (fp + spills);"
+    "    if (fp) a64_fp_save(w);" "    if (fp) a64_fp_save(w);
+    if (s->loop) android_transfer_locals(w, 0);"
+    [=[        if (fp)
+            a64_branch(w, A64_FIX_EPILOGUE, 0u);]=]
+    [=[        if (fp || spills)
+            a64_branch(w, A64_FIX_EPILOGUE, 0u);]=]
+    [=[    if (fp) {
+        epilogue_at = w->used;
+        a64_fp_restore(w);]=]
+    [=[    if (fp || spills) {
+        epilogue_at = w->used;
+        if (spills) android_transfer_locals(w, 1);
+        if (fp) a64_fp_restore(w);]=]
+    "    int local = (int)b->local * A64_SLOT_BYTES;"
+    "    int local = (int)b->local * A64_SLOT_BYTES;
+    if (android_emit_local(w, b, top)) return;"
+
     "static void a64_emit(a64_writer *w, const a64_bytecode *b, int delta,"
     "static void a64_emit(a64_writer *w, const a64_bytecode *b, const a64_bytecode *pair, int delta,"
     [=[    a64_load(w, A64_T0, A64_SP_ARG, top - 16, 0);
     a64_load(w, A64_T1, A64_SP_ARG, top - 8, 0);
     a64_r3(w, opcode, A64_T0, A64_T0, A64_T1);]=]
-    [=[    if (pair) {
-        a64_load(w, A64_T0, A64_LOCALS_ARG, pair[0].local * A64_SLOT_BYTES, 0);
-        if (pair[1].op == 0x15)
-            a64_load(w, A64_T1, A64_LOCALS_ARG, pair[1].local * A64_SLOT_BYTES, 0);
-        else
-            a64_li32(w, A64_T1, (nj_u4)pair[1].immediate);
+    [=[    unsigned lhs = A64_T0, rhs = A64_T1;
+    if (pair) {
+        unsigned left = android_local_reg(w, pair[0].local);
+        if (left) lhs = left;
+        else a64_load(w, lhs, A64_LOCALS_ARG, pair[0].local * A64_SLOT_BYTES, 0);
+        if (pair[1].op == 0x15) {
+            unsigned right = android_local_reg(w, pair[1].local);
+            if (right) rhs = right;
+            else a64_load(w, rhs, A64_LOCALS_ARG, pair[1].local * A64_SLOT_BYTES, 0);
+        } else a64_li32(w, rhs, (nj_u4)pair[1].immediate);
     } else {
         a64_load(w, A64_T0, A64_SP_ARG, top - 16, 0);
         a64_load(w, A64_T1, A64_SP_ARG, top - 8, 0);
     }
-    a64_r3(w, opcode, A64_T0, A64_T0, A64_T1);]=]
+    a64_r3(w, opcode, A64_T0, lhs, rhs);]=]
     "            a64_emit(w, &s->ins[i], s->delta[i], fault);"
     [=[            const a64_bytecode *pair = NULL;
             if (i + 2 < s->n && !s->label[i + 1] && !s->label[i + 2] &&

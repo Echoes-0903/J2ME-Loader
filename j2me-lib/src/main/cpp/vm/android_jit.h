@@ -3,6 +3,112 @@
 #include <stddef.h>
 #include <string.h>
 
+// W7, W8, W14 and W15 are caller-saved and unused by the leaf block emitter.
+// Use a single mapping for every path through a loop, including its back edge.
+static unsigned android_loop_locals(a64_writer *w, const a64_bytecode *ins, unsigned n) {
+    static const unsigned regs[] = {7, 8, 14, 15};
+    unsigned uses[32] = {0}, excluded = 0, modified = 0, spills = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        unsigned op = ins[i].op, slot = ins[i].local;
+        if (slot >= 32) continue;
+        if (op == 0x15 || op == 0x36 || op == 0x84) {
+            uses[slot] += op == 0x84 ? 2 : 1;
+            if (op != 0x15) modified |= 1u << slot;
+        } else if ((op >= 0x16 && op <= 0x19) || (op >= 0x37 && op <= 0x3a)) {
+            excluded |= 1u << slot;
+            if (ins[i].need == 2 || ins[i].change == 2) excluded |= 2u << slot;
+        }
+    }
+    for (unsigned r = 0; r < sizeof(regs) / sizeof(regs[0]); ++r) {
+        unsigned best = 32;
+        for (unsigned k = 0; k < 32; ++k)
+            if (uses[k] >= 2 && !(excluded & (1u << k)) &&
+                (best == 32 || uses[k] > uses[best])) best = k;
+        if (best == 32) break;
+        w->local_reg[best] = regs[r];
+        excluded |= 1u << best;
+        if (modified & (1u << best)) {
+            w->write_back |= 1u << best;
+            spills++;
+        }
+    }
+    return spills;
+}
+
+static void android_transfer_locals(a64_writer *w, int store) {
+    for (unsigned k = 0; k < 32; ++k) {
+        unsigned reg = w->local_reg[k];
+        if (!reg) continue;
+        if (!store) a64_load(w, reg, A64_LOCALS_ARG, k * A64_SLOT_BYTES, 0);
+        else if (w->write_back & (1u << k))
+            a64_store(w, reg, A64_LOCALS_ARG, k * A64_SLOT_BYTES, 0);
+    }
+}
+
+static unsigned android_local_reg(const a64_writer *w, unsigned slot) {
+    return slot < 32 ? w->local_reg[slot] : 0;
+}
+
+static int android_emit_local(a64_writer *w, const a64_bytecode *b, int top) {
+    unsigned reg = android_local_reg(w, b->local);
+    if (!reg) return 0;
+    if (b->op == 0x15) a64_store(w, reg, A64_SP_ARG, top, 0);
+    else if (b->op == 0x36) a64_load(w, reg, A64_SP_ARG, top - A64_SLOT_BYTES, 0);
+    else if (b->op == 0x84) {
+        unsigned magnitude = b->immediate < 0 ? -b->immediate : b->immediate;
+        if (magnitude <= 4095) {
+            nj_u4 op = b->immediate < 0 ? 0x51000000u : 0x11000000u;
+            a64_u32(w, op | (magnitude << 10) | (reg << 5) | reg);
+        } else {
+            a64_li32(w, A64_T1, (nj_u4)b->immediate);
+            a64_r3(w, 0x0b000000u, reg, reg, A64_T1);
+        }
+    } else return 0;
+    return 1;
+}
+
+static int a64_decode(nj_vm *vm, const nj_method *m, nj_u4 pc, a64_bytecode *b);
+
+// Replace trivial accessors with the existing getfield/putfield emitter.
+// For invokevirtual the observed target is valid only for that receiver class.
+static int android_instance(nj_vm *vm, const nj_method *caller, unsigned index, a64_bytecode *b) {
+    const nj_cpentry *entry = nj_jit_cp_peek(vm, caller->owner, index);
+    if (!entry || entry->kind != NJ_LINK_METHOD_INST) return 0;
+    int direct = b->op == 0xb7;
+    const nj_method *m = direct ? entry->target : entry->ic_target;
+    if (!m || !m->code || m->handler_count || m->owner->state != NJ_CLASS_READY ||
+        (m->flags & (NJ_ACC_STATIC | NJ_ACC_SYNCHRONIZED | NJ_ACC_NATIVE))) return 0;
+    if (direct && (!(m->flags & NJ_ACC_PRIVATE) || m->owner != caller->owner)) return 0;
+    if (!direct && (!entry->recv_cls || entry->recv_cls->id > 4095)) return 0;
+
+    const nj_u1 *c = m->code;
+    int put = m->code_len == 6 && c[0] == 0x2a && c[2] == 0xb5 && c[5] == 0xb1;
+    int get = m->code_len == 5 && c[0] == 0x2a && c[1] == 0xb4;
+    if ((!put && !get) || !a64_decode(vm, m, put ? 2 : 1, b)) return 0;
+    const nj_field *f = b->field;
+    if (f->width != 1) return 0;
+    int ref = f->ptype == NJ_PT_OBJECT, fp = f->ptype == NJ_PT_FLOAT;
+    if (put) {
+        if (m->arg_slots != 1 || m->ret_ptype != NJ_PT_VOID ||
+            c[1] != (ref ? 0x2b : fp ? 0x23 : 0x1b) ||
+            !strchr(ref ? "L[" : fp ? "F" : "ZCBSI", m->desc[1])) return 0;
+    } else if (c[4] != (ref ? 0xb0 : fp ? 0xae : 0xac) || m->arg_slots != 0 ||
+               m->ret_ptype != f->ptype) return 0;
+    b->receiver_id = direct ? -1 : (int)entry->recv_cls->id;
+    b->callee_insns = put ? 4 : 3;
+    return 1;
+}
+
+static void android_guard_receiver(a64_writer *w, const a64_bytecode *b, unsigned fault) {
+    a64_guard_null(w, A64_T0, fault);
+    if (b->receiver_id < 0) return;
+    // No pointer to class metadata or mutable inline-cache entry in generated code.
+    a64_load(w, A64_T1, A64_T0, offsetof(nj_object, cls), 1);
+    a64_guard_null(w, A64_T1, fault);
+    a64_mem_sized(w, A64_T1, A64_T1, offsetof(nj_class, id), 1, 1, 0);
+    a64_guard_eq(w, A64_T1, b->receiver_id, fault);
+}
+
 static int android_int_binary(unsigned op) {
     switch (op) {
     case 0x60: case 0x64: case 0x68: // add, sub, mul
