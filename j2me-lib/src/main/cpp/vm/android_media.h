@@ -104,6 +104,7 @@ static int audio_finished(void *ud, void *handle) {
         return 0;
     }
     w_z(vm, handle, F_P_OPEN, 0);
+    if (result == -2) return -1; // Async start failed. Stop without restarting a finite loop.
     w_j(vm, handle, F_P_TIME, duration > 0 ? duration : 0);
     return 1;
 }

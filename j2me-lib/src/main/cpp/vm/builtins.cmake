@@ -331,6 +331,13 @@ static nj_u4 sw_span_flat_texargb(]=]
 # Keep the guest Player and the original encoded clip in the arena. The
 # existing platform player pump handles completion and finite loop counts.
 adapt_builtin(midp/nj_lib_media
+    # audio_start already passes the muted/initial level. Repeating the
+    # volume call here would wait for the sound effect to finish preparing.
+    [=[            if (vm->port->midi_volume) {
+                vm->port->midi_volume(vm->port->ud, mh,
+                                      (int)r_i(vm, self, F_P_VOLUME));
+            }]=]
+    [=[            /* Initial volume is part of audio_start. */]=]
     # Android needs the WAV header, so bypass the PCM-only fast path.
     "nj_ref spcm = wav_stream_try(vm, in, &wi);"
     "nj_ref spcm = NULL;"

@@ -17,8 +17,6 @@
 
 package javax.microedition.lcdui.event;
 
-import android.os.SystemClock;
-
 import javax.microedition.lcdui.Canvas;
 import javax.microedition.util.LinkedList;
 
@@ -207,7 +205,8 @@ public class EventQueue implements Runnable {
 				if (event == null || timedCanvas != null) {
 					Canvas due = null;
 					synchronized (waiter) {
-						long delay = timedCanvas == null ? 0 : repaintAt - SystemClock.uptimeMillis();
+						// Recompute the remaining time after processing input and drawing.
+						long delay = timedCanvas == null ? 0 : repaintAt * 1_000_000L - System.nanoTime();
 						if (timedCanvas != null && delay <= 0) {
 							due = timedCanvas;
 							timedCanvas = null;
@@ -219,7 +218,7 @@ public class EventQueue implements Runnable {
 							running = false;
 
 							try {
-								waiter.wait(delay);
+								waiter.wait(delay / 1_000_000L, (int) (delay % 1_000_000L));
 							} catch (InterruptedException ie) {
 								ie.printStackTrace();
 							}

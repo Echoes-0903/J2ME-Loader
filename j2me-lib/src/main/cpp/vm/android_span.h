@@ -22,24 +22,25 @@ static inline void android_store_texel(nj_u4 c, int blend, int awrite,
     memcpy(dst, &c, sizeof(c));
 }
 
-static nj_u4 android_repeat_span(const m3g_span *restrict p) {
+static inline __attribute__((always_inline))
+nj_u4 android_repeat_pixels(const m3g_span *restrict p, int source_over) {
     const m3g_sw *sw = p->sw;
     const nj_u1 *tex = sw->tex;
-    const int width = sw->tex_w, blend = sw->blend, awrite = sw->awrite;
+    const int width = sw->tex_w, blend = source_over ? 64 : sw->blend, awrite = source_over || sw->awrite;
     const float32x2_t size = {(float)width, (float)sw->tex_h};
     // Advance both texture numerators and the duplicated perspective
     // denominator with one vector add per pixel, in scanline order.
     const float32x4_t step = {p->dxh, p->dxk, p->dxg, p->dxg};
     float32x4_t stg = {p->ph, p->pk, p->pg, p->pg};
     const uint32x4_t strides = {1, (unsigned)width, 1, (unsigned)width};
-    const int direct = !p->depth_clamp && !p->depth_constant;
+    const int direct = source_over || (!p->depth_clamp && !p->depth_constant);
     double z = p->pz;
     nj_s4 *depth = p->z + p->o;
     const int count = p->xr - p->xl + 1;
     nj_u4 drawn = 0;
     // For the usual small textures 0.999 and the largest float below
     // one select the same last texel. Never clamp ordinary UVs below 1.
-    const int small = width <= 512 && sw->tex_h <= 512;
+    const int small = source_over || (width <= 512 && sw->tex_h <= 512);
 
     // Lanes are S0,T0,S1,T1. Advance twice in the original order to keep
     // the scalar rounding at texture seams, including after rejected pixels.
@@ -91,4 +92,13 @@ static nj_u4 android_repeat_span(const m3g_span *restrict p) {
         drawn = 1;
     }
     return drawn;
+}
+
+static nj_u4 android_repeat_span(const m3g_span *p) {
+    // Specialize the common source-over case once per row. The caller
+    // already requires alpha writes for this blend mode.
+    if (p->sw->blend == 64 && !p->depth_clamp && !p->depth_constant &&
+        p->sw->tex_w <= 512 && p->sw->tex_h <= 512)
+        return android_repeat_pixels(p, 1);
+    return android_repeat_pixels(p, 0);
 }
