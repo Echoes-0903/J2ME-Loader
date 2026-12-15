@@ -576,6 +576,7 @@ adapt_builtin(core/nj_jit_arm64
     "    unsigned local;" "    unsigned local;
     unsigned callee_insns;
     int index_mask;
+    int bounds_checked;
     int receiver_id, alt_receiver_id;"
     "static int a64_decode(nj_vm"
     [=[#include "android_jit.h"
@@ -584,6 +585,7 @@ static int a64_decode(nj_vm]=]
     "    b->local = 0u;" "    b->local = 0u;
     b->callee_insns = 0u;
     b->index_mask = -1;
+    b->bounds_checked = 0;
     b->receiver_id = b->alt_receiver_id = -1;"
     "    case 0x00: return 1;"
     [=[    case 0xb6: case 0xb7:
@@ -601,17 +603,47 @@ static int a64_decode(nj_vm]=]
     [=[android_guard_receiver(w, b, fault);
         if (size == 3) {]=]
 
+    # A hot method entry can span early returns. End each such path at
+    # its own return PC so normal frame removal and monitor release run once.
+    "        if (!a64_decode(vm, m, pos, &b)) break;"
+    [=[        if (!a64_decode(vm, m, pos, &b)) {
+            unsigned op = m->code[pos];
+            if (pc || !android_return(op) || njumps >= NJ_JIT_MAX_EXITS) break;
+            for (i = 0; i < njumps && s->jump_target[i] <= pos; ++i) {}
+            if (i == njumps) break;
+            b = (a64_bytecode){ .op = op, .length = 1, .branch = 2, .target = pos };
+        }]=]
+    "            } else if (b.target == pos) {"
+    "            } else if (b.target == pos && !android_return(b.op)) {"
+    "        if (s->jump_target[i] >= s->end) {"
+    "        if (s->jump_target[i] >= s->end || android_return(s->ins[insn].op)) {"
+
+    # Compute forward facts only for actual code generation.
+    "int nj_arm64_compile(nj_vm *vm,"
+    [=[#include "android_flow.h"
+
+int nj_arm64_compile(nj_vm *vm,]=]
+    "    if (!a64_emit_block(&w, &scan, capacity)) return 0;"
+    "    android_flow(&scan);
+    if (!a64_emit_block(&w, &scan, capacity)) return 0;"
+    [=[        a64_mem_sized(w, A64_T2, A64_T0, A64_OBJ_LENGTH, 2, 1, 0);
+        a64_guard_geu(w, A64_T1, A64_T2, fault);]=]
+    [=[        if (!b->bounds_checked) {
+            a64_mem_sized(w, A64_T2, A64_T0, A64_OBJ_LENGTH, 2, 1, 0);
+            a64_guard_geu(w, A64_T1, A64_T2, fault);
+        }]=]
+
     # The execution budget counts the call and the callee, including on
     # fault exits and back edges. The scan arrays still index caller PCs.
     "    unsigned n = 0u;" "    unsigned n = 0u, cost = 0u;"
-    "        s->ins[n] = b;" "        if (cost + 1 + b.callee_insns > NJ_JIT_MAX_BLOCK_INSNS) break;
+    "        s->ins[n] = b;" "        if (cost + android_cost(&b) > NJ_JIT_MAX_BLOCK_INSNS) break;
         s->ins[n] = b;"
     "s->fault_completed[nfaults] = (nj_u1)n;" "s->fault_completed[nfaults] = (nj_u1)cost;"
-    "        if (a64_is_fp(&b))" "        cost += 1 + b.callee_insns;
+    "        if (a64_is_fp(&b))" "        cost += android_cost(&b);
         if (a64_is_fp(&b))"
     "s->block.insns = n;" "s->block.insns = cost;"
     "a64_li32(w, A64_T4, (nj_u4)s->n);" "a64_li32(w, A64_T4, s->block.insns);"
-    "        ++pending;" "        pending += 1 + s->ins[i].callee_insns;"
+    "        ++pending;" "        pending += android_cost(&s->ins[i]);"
 
     # Load cached locals before any branch target and commit them through the
     # common epilogue on every exit, including faults and budget exhaustion.
@@ -643,7 +675,8 @@ static int a64_decode(nj_vm]=]
     [=[    unsigned lhs = A64_T0, rhs = A64_T1;
     if (pair) {
         unsigned left = android_local_reg(w, pair[0].local);
-        if (left) lhs = left;
+        if (pair[0].op != 0x15) a64_li32(w, lhs, (nj_u4)pair[0].immediate);
+        else if (left) lhs = left;
         else a64_load(w, lhs, A64_LOCALS_ARG, pair[0].local * A64_SLOT_BYTES, 0);
         if (pair[1].op == 0x15) {
             unsigned right = android_local_reg(w, pair[1].local);

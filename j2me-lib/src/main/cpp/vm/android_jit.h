@@ -187,12 +187,24 @@ static int android_inline(nj_vm *vm, const nj_method *caller, unsigned index, a6
     return 1;
 }
 
+static int android_return(unsigned op) {
+    return op >= 0xac && op <= 0xb1;
+}
+
+// A return exit resumes at the return itself. Only the interpreter charges it.
+static unsigned android_cost(const a64_bytecode *b) {
+    return android_return(b->op) ? 0 : 1 + b->callee_insns;
+}
+
+static int android_literal(unsigned op) {
+    return (op >= 0x02 && op <= 0x08) || op == 0x10 || op == 0x11;
+}
+
 // Keep the two operands in registers instead of spilling and reloading
 // them through the Java stack. Neither skipped boundary may be a label.
 static int android_pair(const a64_bytecode *p) {
-    unsigned rhs = p[1].op;
-    return p[0].op == 0x15 && (rhs == 0x15 || (rhs >= 0x02 && rhs <= 0x08) ||
-           rhs == 0x10 || rhs == 0x11) && android_int_binary(p[2].op);
+    return (p[0].op == 0x15 || android_literal(p[0].op)) &&
+           (p[1].op == 0x15 || android_literal(p[1].op)) && android_int_binary(p[2].op);
 }
 
 
