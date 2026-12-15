@@ -31,6 +31,11 @@ static void code_free(void *ud, void *code, nj_size size) {
 }
 
 static void log_stats(nj_vm *vm) {
+    // Both Micro3D and M3G contribute to the rasterizer counter.
+    if (vm->tris) {
+        __android_log_print(ANDROID_LOG_DEBUG, "J2meVm", "3D triangles=%llu",
+                            (unsigned long long)vm->tris);
+    }
     if (vm->m3g_renders) {
         __android_log_print(ANDROID_LOG_DEBUG, "J2meVm", "M3G render calls=%llu",
                             (unsigned long long)vm->m3g_renders);

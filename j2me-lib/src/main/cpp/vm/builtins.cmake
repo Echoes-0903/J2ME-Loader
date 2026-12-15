@@ -171,3 +171,65 @@ adapt_builtin(core/nj_save
     [=[    /* Playback resources are deliberately not part of a snapshot. */
     vm->media_players = NULL;]=]
     [=[    /* The registry holds guest Players only. Output opens on the next frame. */]=])
+
+# Match the ART Micro3D v3 surface using the pinned renderer and guest objects.
+file(READ "${nano}/src/midp/nj_mascot_scene.inc" mascot_scene)
+file(READ "${nano}/src/midp/nj_mascot_commands.inc" mascot_commands)
+adapt_builtin(midp/nj_lib_mascot
+    "static const nj_builtin_method xf_methods[] = {"
+    [=[#include "android_mascot.h"
+static const nj_builtin_method xf_methods[] = {
+    M3_XF_METHODS(M3_DECLARE)]=]
+    "static const nj_builtin_method fl_methods[] = {"
+    [=[static const nj_builtin_method fl_methods[] = {
+    M3_FL_METHODS(M3_DECLARE)]=]
+    "static const nj_builtin_method fx_methods[] = {"
+    [=[static const nj_builtin_method fx_methods[] = {
+    M3_FX_METHODS(M3_DECLARE)]=]
+    "const nj_native_entry nj_lib_mascot_table[] = {"
+    [=[const nj_native_entry nj_lib_mascot_table[] = {
+    M3_XF_METHODS(M3_BIND)
+    M3_FL_METHODS(M3_BIND)
+    M3_FX_METHODS(M3_BIND)]=]
+
+    "static const nj_builtin_field fl_fields[] = {"
+    [=[static const nj_builtin_field fl_fields[] = {
+    { "_transforms", M3_XF_ARRAY, 0 },
+    { "_width", "I", 0 }, { "_height", "I", 0 },
+    { "_pw", "I", 0 }, { "_ph", "I", 0 },]=]
+    [=[m3_set(vm, self, "_sy", M3_DEFAULT_SCALE);
+    return NJ_OK;]=]
+    [=[m3_set(vm, self, "_sy", M3_DEFAULT_SCALE);
+    return fl_init_array(vm, th, args, ret);]=]
+    [=[m3_set(vm, self, "_cy", NJ_ARG_INT(args, 4));
+    return NJ_OK;]=]
+    [=[m3_set(vm, self, "_cy", NJ_ARG_INT(args, 4));
+    return fl_init_array(vm, th, args, ret);]=]
+
+    # Scale and parallel size remain readable after switching projections.
+    [=[m3_set(vm, NJ_THIS(args), "_sx", NJ_ARG_INT(args, 0));
+    m3_set(vm, NJ_THIS(args), "_sy", NJ_ARG_INT(args, 1));]=]
+    [=[if (NJ_ARG_INT(args, 0) < 0 || NJ_ARG_INT(args, 1) < 0)
+        return nj_throw(vm, "java/lang/IllegalArgumentException", "parallel size");
+    m3_set(vm, NJ_THIS(args), "_width", NJ_ARG_INT(args, 0));
+    m3_set(vm, NJ_THIS(args), "_height", NJ_ARG_INT(args, 1));]=]
+    [=[m3_set(vm,self,"_sx",w);m3_set(vm,self,"_sy",h);]=]
+    [=[m3_set(vm,self,"_pw",w);m3_set(vm,self,"_ph",h);]=]
+    [=[#include "nj_mascot_scene.inc"]=] "${mascot_scene}"
+    [=[nj_u4 near_scale=sc->perspective?(nj_u4)sc->near_z:1u;]=]
+    [=[nj_u4 near_scale=sc->perspective?(nj_u4)sc->near_z:1u;
+        sc->kx = m3_get(vm, layout, sc->perspective ? "_pw" : "_width");
+        sc->ky = m3_get(vm, layout, sc->perspective ? "_ph" : "_height");]=]
+
+    [=[#include "nj_mascot_commands.inc"]=] "${mascot_commands}"
+    "case M3_CMD_FLUSH: {"
+    [=[case M3_CMD_AFFINE_INDEX: {
+            nj_ref array = m3_ref(vm, layout, "_transforms", M3_XF_ARRAY);
+            nj_u4 index = command & 0xffffff;
+            if (index < nj_array_length(array)) {
+                nj_ref xf = nj_array_get_ref(array, index);
+                if (xf) xf_read(vm, xf, sc.matrix);
+            }
+            break;
+        }
+        case M3_CMD_FLUSH: {]=])
