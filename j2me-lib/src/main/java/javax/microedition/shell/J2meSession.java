@@ -13,10 +13,13 @@ import android.os.Looper;
 import android.view.KeyEvent;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -279,6 +282,61 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 			requestLifecycle();
 		} catch (Throwable error) {
 			fail(error);
+		}
+	}
+
+	public boolean supportsSaveStates() {
+		return (state == State.RUNNING || state == State.PAUSED) && current instanceof PrivateMidlet.VmCanvas;
+	}
+
+	public boolean saveState(File destination) {
+		return transferState(destination, false);
+	}
+
+	public boolean loadState(File source) {
+		return transferState(source, true);
+	}
+
+	// The caller owns disk I/O. Serialize only the VM operation with LCDUI and lifecycle callbacks.
+	private boolean transferState(File file, boolean load) {
+		Displayable target = current;
+		if (!(target instanceof PrivateMidlet.VmCanvas) || !supportsSaveStates() || file == null) return false;
+		PrivateMidlet midlet = ((PrivateMidlet.VmCanvas) target).owner();
+		VmStateFile states = midlet.states();
+		long revision = lifecycleGate.revision();
+		try {
+			byte[] payload = load ? states.read(file) : null;
+			if (load && payload == null) return false;
+			FutureTask<byte[]> operation = new FutureTask<>(() -> {
+				if (target != current || !lifecycleGate.isCurrent(revision)) return null;
+				if (!load) return midlet.snapshot();
+				if (!midlet.restore(payload)) return null;
+				pressedKeys.clear();
+				pressedPointers.clear();
+				return payload;
+			});
+			Display.postEvent(RunnableEvent.getInstance(() -> {
+				synchronized (operation) {
+					operation.run();
+				}
+			}));
+			byte[] result;
+			try {
+				result = operation.get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+			} catch (InterruptedException | TimeoutException e) {
+				if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+				// Cancel an unclaimed request. Never report failure while a swap is committing.
+				synchronized (operation) {
+					if (operation.cancel(false)) return false;
+					result = operation.get();
+				}
+			}
+			return result != null && (load || states.write(file, result));
+		} catch (IOException | ExecutionException e) {
+			return false;
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			return false;
 		}
 	}
 

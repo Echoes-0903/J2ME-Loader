@@ -2,7 +2,7 @@ plugins {
     id 'com.android.application'
 }
 
-// Point at tests/fixtures/j2me-input-probe in the host checkout for the dual-engine comparison.
+// Use state-fixture for the timed game or the host tests/fixtures/j2me-input-probe directory.
 def inputProbe = providers.gradleProperty('j2meInputProbeDir').orNull
 
 android {
@@ -15,7 +15,7 @@ android {
         applicationId 'com.ponyemu.j2me.probe'
         minSdk 24
         targetSdk = libs.versions.targetSdk.get().toInteger()
-        buildConfigField 'String', 'PROBE_NAME', inputProbe ? '"input-probe"' : '"plugin-probe"'
+        buildConfigField 'String', 'PROBE_NAME', inputProbe ? '"' + file(inputProbe).name + '"' : '"plugin-probe"'
         buildConfigField 'String', 'PLUGIN_SHA256',
                 '"' + providers.gradleProperty('j2meProbePluginSha256').getOrElse('') + '"'
     }

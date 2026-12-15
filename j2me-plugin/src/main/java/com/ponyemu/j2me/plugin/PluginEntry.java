@@ -100,6 +100,9 @@ public final class PluginEntry implements J2mePlugin {
         }
 
         @Override public void startGame(String jar, String directory) { runtime.startGame(jar, directory); }
+        @Override public boolean supportsSaveStates() { return runtime.supportsSaveStates(); }
+        @Override public boolean saveState(File destination) { return runtime.saveState(destination); }
+        @Override public boolean loadState(File source) { return runtime.loadState(source); }
         @Override public void pause() { runtime.pause(); }
         @Override public void resume() { runtime.resume(); }
         @Override

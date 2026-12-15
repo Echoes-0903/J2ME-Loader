@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <nj2me/nj.h>
 #include <nj2me/nj_app.h>
@@ -11,12 +12,32 @@ typedef struct {
     nj_vm *vm;
     nj_app *app;
     jobject jar;
+    nj_u4 frozen_at;
+    nj_u4 offset;
+    int frozen;
+    int guest_paused;
 } Runtime;
 
-static nj_u4 millis(void *ud) {
+static nj_u4 monotonic_ms(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (nj_u4)(now.tv_sec * 1000 + now.tv_nsec / 1000000);
+}
+
+static nj_u4 millis(void *ud) {
+    Runtime *runtime = ud;
+    return runtime->frozen ? runtime->frozen_at : monotonic_ms() - runtime->offset;
+}
+
+// Do not charge host pause time to Thread.sleep, wait or Timer deadlines.
+static void freeze(Runtime *runtime) {
+    runtime->frozen_at = millis(runtime);
+    runtime->frozen = 1;
+}
+
+static void thaw(Runtime *runtime) {
+    if (runtime->frozen) runtime->offset = monotonic_ms() - runtime->frozen_at;
+    runtime->frozen = 0;
 }
 
 static void log_message(void *ud, int level, const char *message) {
@@ -37,11 +58,10 @@ static void set_touch(nj_vm *vm, jboolean enabled) {
     else vm->midp_flags &= ~NJ_MIDP_HAS_POINTER;
 }
 
-JNIEXPORT jlong JNICALL
-Java_javax_microedition_shell_PrivateMidlet_open(JNIEnv *env, jclass cls, jobject jar,
-                                                jstring name, jint width, jint height, jboolean touch) {
+static Runtime *create(JNIEnv *env, jobject jar, int width, int height, int touch) {
     Runtime *runtime = calloc(1, sizeof(*runtime));
-    if (!runtime) return 0;
+    if (!runtime) return NULL;
+    runtime->port.ud = runtime;
     runtime->port.width = width;
     runtime->port.height = height;
     runtime->port.millis = millis;
@@ -58,6 +78,18 @@ Java_javax_microedition_shell_PrivateMidlet_open(JNIEnv *env, jclass cls, jobjec
     runtime->app = nj_app_open(vm, (*env)->GetDirectBufferAddress(env, jar),
                               (nj_u4)(*env)->GetDirectBufferCapacity(env, jar));
     if (!runtime->app) goto fail;
+    return runtime;
+fail:
+    dispose(env, runtime);
+    return NULL;
+}
+
+JNIEXPORT jlong JNICALL
+Java_javax_microedition_shell_PrivateMidlet_open(JNIEnv *env, jclass cls, jobject jar,
+                                                jstring name, jint width, jint height, jboolean touch) {
+    Runtime *runtime = create(env, jar, width, height, touch);
+    if (!runtime) return 0;
+    nj_vm *vm = runtime->vm;
     const char *class_name = (*env)->GetStringUTFChars(env, name, NULL);
     if (!class_name) goto fail;
     nj_vm_set_halt_after_ms(vm, 2000);
@@ -72,19 +104,30 @@ fail:
     return 0;
 }
 
-JNIEXPORT jboolean JNICALL
-Java_javax_microedition_shell_PrivateMidlet_lifecycle(JNIEnv *env, jclass cls, jlong handle,
-                                                     jboolean pause) {
-    nj_vm *vm = ((Runtime *)handle)->vm;
+static jboolean lifecycle(Runtime *runtime, jboolean pause) {
+    nj_vm *vm = runtime->vm;
+    thaw(runtime);
+    // A running snapshot loaded under the pause menu needs no extra startApp.
+    if (!pause && !runtime->guest_paused) return JNI_TRUE;
     nj_vm_set_halt_after_ms(vm, 2000);
     nj_status status = nj_call(vm, vm->app, NJ_C_MIDLET, pause ? "pauseApp" : "startApp",
                                "()V", NULL, NULL);
-    return !nj_vm_set_halt_after_ms(vm, 0) && status == NJ_OK;
+    if (nj_vm_set_halt_after_ms(vm, 0) || status != NJ_OK) return JNI_FALSE;
+    runtime->guest_paused = pause;
+    if (pause) freeze(runtime);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_javax_microedition_shell_PrivateMidlet_lifecycle(JNIEnv *env, jclass cls, jlong handle,
+                                                     jboolean pause) {
+    return lifecycle((Runtime *)handle, pause);
 }
 
 JNIEXPORT void JNICALL
 Java_javax_microedition_shell_PrivateMidlet_close(JNIEnv *env, jclass cls, jlong handle) {
     Runtime *runtime = (Runtime *)handle;
+    thaw(runtime);
     nj_vm_set_halt_after_ms(runtime->vm, 1000);
     nj_midp_destroy_app(runtime->vm, 1);
     dispose(env, runtime);
@@ -133,4 +176,82 @@ Java_javax_microedition_shell_PrivateMidlet_input(JNIEnv *env, jclass cls, jlong
     else if (phase == 2) nj_midp_key_repeat(vm, key_id(key));
     else nj_midp_key(vm, key_id(key), phase);
     nj_vm_set_halt_after_ms(vm, 0);
+}
+
+// These runtime-owned Vectors survive after the last active registration is removed.
+static int active(nj_vm *vm, nj_ref registry) {
+    if (!registry) return 0;
+    nj_field *count = NJ_F(vm, "java/util/Vector", "elementCount", "I");
+    return !count || nj_field_read_int(vm, registry, count) != 0;
+}
+
+// No boundary-save relaxation: callbacks and native frames must have unwound.
+static int snapshot_ready(nj_vm *vm) {
+    return nj_vm_running(vm) && vm->app && !vm->in_frame && !vm->in_callback &&
+           !vm->paint_active && nj_vm_can_save(vm) && !vm->pcm_owner &&
+           !active(vm, vm->media_players) && !active(vm, vm->sensor_conns) &&
+           !active(vm, vm->bt_jobs);
+}
+
+JNIEXPORT jint JNICALL
+Java_javax_microedition_shell_PrivateMidlet_blobLimit(JNIEnv *env, jclass cls, jlong handle) {
+    return (jint)nj_vm_blob_max(((Runtime *)handle)->vm);
+}
+
+// Payload: lifecycle flag, ARGB framebuffer, then NanoJ2ME's relocatable VM blob.
+JNIEXPORT jbyteArray JNICALL
+Java_javax_microedition_shell_PrivateMidlet_snapshot(JNIEnv *env, jclass cls, jlong handle) {
+    Runtime *runtime = (Runtime *)handle;
+    nj_vm *vm = runtime->vm;
+    if (!snapshot_ready(vm)) return NULL;
+    nj_u1 *blob = NULL;
+    nj_size size = 0;
+    if (nj_vm_save_mem(vm, &blob, &size) != NJ_OK) return NULL;
+    nj_surface *screen = &vm->screen;
+    jsize bytes = screen->stride * screen->height;
+    jbyteArray result = (*env)->NewByteArray(env, 1 + bytes + size);
+    if (result) {
+        jbyte paused = runtime->guest_paused;
+        (*env)->SetByteArrayRegion(env, result, 0, 1, &paused);
+        (*env)->SetByteArrayRegion(env, result, 1, bytes, screen->pixels);
+        (*env)->SetByteArrayRegion(env, result, 1 + bytes, size, (const jbyte *)blob);
+    }
+    free(blob);
+    return result;
+}
+
+JNIEXPORT jlong JNICALL
+Java_javax_microedition_shell_PrivateMidlet_restore(JNIEnv *env, jclass cls, jlong handle,
+                                                   jbyteArray state, jintArray pixels,
+                                                   jboolean running, jboolean touch) {
+    Runtime *old = (Runtime *)handle;
+    nj_surface *screen = &old->vm->screen;
+    jsize bytes = screen->stride * screen->height;
+    jsize size = (*env)->GetArrayLength(env, state) - bytes - 1;
+    if (size <= 0 || bytes != (*env)->GetArrayLength(env, pixels) * 4 ||
+        !snapshot_ready(old->vm)) return 0;
+
+    // A failed load can invalidate the target. Never load into the live VM.
+    Runtime *next = create(env, old->jar, screen->width, screen->height, touch);
+    if (!next) return 0;
+    nj_vm *vm = next->vm;
+    jbyte *data = (*env)->GetByteArrayElements(env, state, NULL);
+    if (!data) goto fail;
+    next->guest_paused = data[0];
+    int rc = nj_vm_load_mem(vm, (const nj_u1 *)data + 1 + bytes, size);
+    (*env)->ReleaseByteArrayElements(env, state, data, JNI_ABORT);
+    if (rc != NJ_OK || !snapshot_ready(vm) || vm->screen.stride * vm->screen.height != bytes)
+        goto fail;
+
+    set_touch(vm, touch);
+    (*env)->GetByteArrayRegion(env, state, 1, bytes, vm->screen.pixels);
+    if (!running) freeze(next);
+    else if (!lifecycle(next, JNI_FALSE) || !nj_vm_running(vm)) goto fail;
+    (*env)->SetIntArrayRegion(env, pixels, 0, bytes / 4, (const jint *)vm->screen.pixels);
+    // Do not call the discarded guest's destroyApp: it can write stale progress.
+    dispose(env, old);
+    return (jlong)next;
+fail:
+    dispose(env, next);
+    return 0;
 }

@@ -61,11 +61,32 @@ public final class ProbeActivity extends Activity implements J2mePlugin.Callback
         });
         fireButton.setEnabled(false);
         controls.addView(fireButton, new LinearLayout.LayoutParams(0, -2, 1));
+        if ("private".equals(getIntent().getStringExtra(J2mePlugin.EXECUTION_ENGINE))) {
+            controls.addView(button("Save", () -> transfer(false)), new LinearLayout.LayoutParams(0, -2, 1));
+            controls.addView(button("Load", () -> transfer(true)), new LinearLayout.LayoutParams(0, -2, 1));
+        }
         controls.addView(button("Exit", this::exit), new LinearLayout.LayoutParams(0, -2, 1));
         setContentView(column);
 
         if (localPlugin.apk.isFile()) startProbe();
         else body.addView(button("Choose local plugin APK", this::pickApk));
+    }
+
+    private boolean transferring;
+
+    private void transfer(boolean load) {
+        if (transferring || session == null || !session.supportsSaveStates()) return;
+        transferring = true;
+        File slot = new File(getFilesDir(), BuildConfig.PROBE_NAME + ".state");
+        new Thread(() -> {
+            boolean ok = load ? session.loadState(slot) : session.saveState(slot);
+            runOnUiThread(() -> {
+                transferring = false;
+                String result = (load ? "Load" : "Save") + (ok ? " OK" : " failed");
+                status.setText(result);
+                Log.i(TAG, result);
+            });
+        }, "ProbeState").start();
     }
 
     private Button button(String text, Runnable tap) {
@@ -121,7 +142,7 @@ public final class ProbeActivity extends Activity implements J2mePlugin.Callback
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int key = event.getKeyCode();
-        if (BuildConfig.PROBE_NAME.equals("input-probe") && session != null && canvas.isShown() && (key == KeyEvent.KEYCODE_DPAD_UP
+        if (!BuildConfig.PROBE_NAME.equals("plugin-probe") && session != null && canvas.isShown() && (key == KeyEvent.KEYCODE_DPAD_UP
                 || key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_5)
                 && session.dispatchKeyEvent(event)) return true;
         return super.dispatchKeyEvent(event);

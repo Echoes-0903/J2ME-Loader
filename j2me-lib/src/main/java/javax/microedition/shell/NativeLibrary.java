@@ -110,6 +110,18 @@ public final class NativeLibrary implements AutoCloseable {
 		startGame(new File(midletJarPath), new File(conversionDirectoryPath));
 	}
 
+	public boolean supportsSaveStates() {
+		return session.supportsSaveStates();
+	}
+
+	public boolean saveState(File destination) {
+		return session.saveState(destination);
+	}
+
+	public boolean loadState(File source) {
+		return session.loadState(source);
+	}
+
 	/** Requests cooperative pause; onStateChanged(PAUSED) acknowledges completed callbacks. */
 	public void pause() {
 		session.pause();

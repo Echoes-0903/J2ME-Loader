@@ -31,6 +31,26 @@ final class PrivateMidlet extends MIDlet {
 	// Lifecycle and LCDUI run on different threads. Only enter or dispose the VM under this monitor.
 	private long handle;
 	private boolean running;
+	private boolean restoredFrame;
+	private VmStateFile states;
+
+	VmStateFile states() {
+		return states;
+	}
+
+	synchronized byte[] snapshot() {
+		return handle == 0 ? null : snapshot(handle);
+	}
+
+	synchronized boolean restore(byte[] payload) {
+		if (handle == 0) return false;
+		long replacement = restore(handle, payload, canvas.pixels, running, canvas.hasPointerEvents());
+		if (replacement == 0) return false;
+		handle = replacement;
+		restoredFrame = true;
+		if (running) midletThread.post(repaint);
+		return true;
+	}
 
 	PrivateMidlet(File jar, String mainClass, Failure failure) {
 		this.jar = jar;
@@ -46,6 +66,9 @@ final class PrivateMidlet extends MIDlet {
 				FileChannel channel = input.getChannel();
 				ByteBuffer bytes = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
 				handle = open(bytes, mainClass, canvas.getWidth(), canvas.getHeight(), canvas.hasPointerEvents());
+				if (handle != 0) {
+					states = new VmStateFile(bytes, canvas.getWidth(), canvas.getHeight(), blobLimit(handle));
+				}
 			} catch (IOException e) {
 				throw new IllegalStateException("Cannot read MIDlet JAR", e);
 			}
@@ -80,7 +103,11 @@ final class PrivateMidlet extends MIDlet {
 		if (running) input(handle, phase, key, x, y);
 	}
 
-	private final class VmCanvas extends Canvas {
+	final class VmCanvas extends Canvas {
+		PrivateMidlet owner() {
+			return PrivateMidlet.this;
+		}
+
 		private final int[] pixels = new int[getWidth() * getHeight()];
 
 		VmCanvas() {
@@ -91,7 +118,9 @@ final class PrivateMidlet extends MIDlet {
 		protected void paint(Graphics g) {
 			synchronized (PrivateMidlet.this) {
 				if (!running) return;
-				int result = frame(handle, pixels, hasPointerEvents());
+				// Publish the saved frame before the scheduler can advance a timer or game loop.
+				int result = restoredFrame ? 1 : frame(handle, pixels, hasPointerEvents());
+				restoredFrame = false;
 				if (result <= 0) {
 					destroyApp(true);
 					if (result == 0) main.post(PrivateMidlet.this::notifyDestroyed);
@@ -112,6 +141,9 @@ final class PrivateMidlet extends MIDlet {
 		@Override protected void pointerDragged(int x, int y) { send(2, 0, x, y); }
 	}
 
+	private static native int blobLimit(long handle);
+	private static native byte[] snapshot(long handle);
+	private static native long restore(long handle, byte[] payload, int[] pixels, boolean running, boolean touch);
 	private static native long open(ByteBuffer jar, String name, int width, int height, boolean touch);
 	private static native boolean lifecycle(long handle, boolean pause);
 	private static native void close(long handle);

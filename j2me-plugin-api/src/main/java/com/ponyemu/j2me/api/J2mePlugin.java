@@ -40,6 +40,10 @@ public interface J2mePlugin {
         void connectBluetooth(String host, int port, String key, String address, String name, boolean owner)
                 throws IOException;
         void startGame(String jar, String conversionDirectory);
+        /** Call off the UI and frame callback threads. Serialize with pause, resume and stop. */
+        default boolean supportsSaveStates() { return false; }
+        default boolean saveState(File destination) { return false; }
+        default boolean loadState(File source) { return false; }
         void pause();
         void resume();
         void stop();
