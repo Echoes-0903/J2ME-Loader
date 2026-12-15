@@ -1,15 +1,15 @@
 #pragma once
 
-// Two candidate sets share the same fixed executable page budget. Probe
-// both before selecting a victim so a cold collision need not evict hot code.
+// Compiled sites use their slot directly. On admission or map recovery,
+// an odd stride visits distinct sets in the power-of-two cache.
 static nj_jit_entry *jit_entry_find(struct nj_jit *jit, const nj_method *m,
                                     nj_u4 pc, nj_u4 *slot) {
     nj_u4 hash = jit_hash(m, pc);
     nj_u4 first = hash % JIT_CODE_SETS;
-    nj_u4 second = (first ^ ((hash >> 9) | 1u)) % JIT_CODE_SETS;
+    nj_u4 stride = (hash >> 9) | 1u;
     nj_u4 oldest = 0;
-    for (unsigned pass = 0; pass < 2; ++pass) {
-        unsigned start = (pass ? second : first) * NJ_JIT_CACHE_WAYS;
+    for (unsigned pass = 0; pass < 4; ++pass) {
+        unsigned start = ((first + pass * stride) % JIT_CODE_SETS) * NJ_JIT_CACHE_WAYS;
         for (unsigned i = start; i < start + NJ_JIT_CACHE_WAYS; ++i) {
             nj_jit_entry *e = &jit->entries[i];
             if (e->code && e->method == m && e->pc == pc) {

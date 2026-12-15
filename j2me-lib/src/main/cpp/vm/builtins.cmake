@@ -234,9 +234,10 @@ static nj_u4 sw_span_flat_texargb(]=]
     if (!st_outer) {]=]
     [=[    const int fog_here = fog_state;
 
-    if (sw->wrap_s == 241 && sw->wrap_t == 241 && bpp4 && sw->texfunc == 228 &&
-        (flat >> 24) == 255 && sw->blend == 64 && !sw->athresh && !sw->fog &&
-        !fog_here && dtest && dwrite && awrite)
+    // Match sw_near_texel's non-CLAMP default, including unset wrap fields.
+    if (st_outer && sw->wrap_s != 240 && sw->wrap_t != 240 && bpp4 &&
+        sw->texfunc == 228 && (flat >> 24) == 255 && !sw->athresh && !sw->fog &&
+        !fog_here && dtest && dwrite && (sw->blend == 68 || (sw->blend == 64 && awrite)))
         return android_repeat_span(p);
 
     if (!st_outer) {]=]
@@ -409,6 +410,17 @@ static const nj_u4 nj_crc_nibble[16] = {]=]
     [=[    /* The registry holds guest Players only. Output opens on the next frame. */]=])
 
 # Match the ART Micro3D v3 surface using the pinned renderer and guest objects.
+# Independent palette loads can overlap on ARM64. Keep the original
+# fixed-point address calculation and scalar tail for short rows.
+adapt_builtin(midp/nj_mascot_raster
+    "static void mr_span_tex_raw4(nj_u1 *pp,"
+    "static void mr_span_tex_raw4(nj_u1 *restrict pp,"
+    "    while (n-- > 0) {
+        nj_s4 ti = (nj_s4)raster["
+    "    #pragma clang loop unroll_count(4)
+    while (n-- > 0) {
+        nj_s4 ti = (nj_s4)raster[")
+
 file(READ "${nano}/src/midp/nj_mascot_scene.inc" mascot_scene)
 file(READ "${nano}/src/midp/nj_mascot_commands.inc" mascot_commands)
 adapt_builtin(midp/nj_lib_mascot
@@ -489,6 +501,8 @@ NJFN(thread_sleep)]=]
     [=[    return interrupt_thread(vm, NJ_THIS(args));]=])
 
 adapt_builtin(core/nj_thread
+    "nj_status nj_frame_push("
+    "__attribute__((always_inline)) nj_status nj_frame_push("
     # A TimerTask that slept across frames ends with a zero-delay yield.
     # Allow one due wakeup before presenting, within the existing frame budget.
     [=[if (th && th->state == NJ_THREAD_RUNNING && th->nframes &&
@@ -590,6 +604,10 @@ static nj_status android_sprite(nj_vm *vm, nj_ref self, nj_ref gobj,
         gv[0].r = gobj;]=])
 
 adapt_builtin(core/nj_interp
+    # Keep native frame publication, GC roots and monitor handling in the
+    # original helpers, but avoid two nested calls on every bound native.
+    "static nj_status interp_invoke(" "static inline __attribute__((always_inline)) nj_status interp_invoke("
+    "nj_status nj_invoke_native(" "__attribute__((always_inline)) nj_status nj_invoke_native("
     [=[#include "nj_internal.h"]=]
     [=[#include "nj_internal.h"
 #include "runtime.h"]=]
@@ -649,6 +667,7 @@ adapt_builtin(core/nj_interp
 
 # Link only compiled exits in the same method. Executable mappings stay RX.
 adapt_builtin(core/nj_jit
+    "nj_u4 nj_jit_method_probe_mask(" "__attribute__((always_inline)) nj_u4 nj_jit_method_probe_mask("
     # Keep the compiler's machine-code buffer out of every native invocation.
     "static nj_jit_entry *jit_compile(" "static __attribute__((noinline)) nj_jit_entry *jit_compile("
     # Keep map allocation and block analysis off the per-site probe's stack.
@@ -773,11 +792,12 @@ static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budg
     [=[        *sp = incoming + e->block.exits[which].sp_delta;
         if (chain.promote) android_promote(jit, chain.promote);]=])
 
-# Allow Clang to inline hot probes into the interpreter without combining
+# Allow Clang to inline frame pushes and JIT probes into the interpreter without combining
 # the rest of the embedded VM into the same optimization unit.
 set_source_files_properties(
     "${CMAKE_CURRENT_BINARY_DIR}/android_nj_interp.c"
     "${CMAKE_CURRENT_BINARY_DIR}/android_nj_jit.c"
+    "${CMAKE_CURRENT_BINARY_DIR}/android_nj_thread.c"
     PROPERTIES COMPILE_OPTIONS "-flto=thin")
 
 adapt_builtin(core/nj_jit_arm64
