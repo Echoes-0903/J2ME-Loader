@@ -67,7 +67,8 @@ final class PrivateMidlet extends MIDlet {
 			try (FileInputStream input = new FileInputStream(jar)) {
 				FileChannel channel = input.getChannel();
 				ByteBuffer bytes = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
-				handle = open(bytes, mainClass, canvas.getWidth(), canvas.getHeight(), canvas.hasPointerEvents(), jit);
+				handle = open(bytes, mainClass, canvas.getWidth(), canvas.getHeight(), canvas.hasPointerEvents(), jit,
+						J2meInstaller.fileSystemRoot().getAbsolutePath());
 				if (handle != 0) {
 					states = new VmStateFile(bytes, canvas.getWidth(), canvas.getHeight(), blobLimit(handle));
 				}
@@ -151,7 +152,7 @@ final class PrivateMidlet extends MIDlet {
 	private static native int blobLimit(long handle);
 	private static native byte[] snapshot(long handle);
 	private static native long restore(long handle, byte[] payload, int[] pixels, boolean running, boolean touch);
-	private static native long open(ByteBuffer jar, String name, int width, int height, boolean touch, boolean jit);
+	private static native long open(ByteBuffer jar, String name, int width, int height, boolean touch, boolean jit, String fsDir);
 	private static native boolean lifecycle(long handle, boolean pause);
 	private static native void close(long handle);
 	private static native int frame(long handle, int[] pixels, boolean touch);

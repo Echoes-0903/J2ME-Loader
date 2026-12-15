@@ -32,6 +32,13 @@ final class J2meInstaller {
 		}
 
 		Descriptor descriptor = loadManifest(sourceJar);
+		if (privateVm) {
+			for (String drive : new String[]{"c", "e"}) {
+				File dir = new File(fileSystemRoot(), drive);
+				if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create drive: " + dir);
+			}
+		}
+		importScratchpad(sourceJar, new File(Config.getFsInternalDir()));
 		String appName = descriptor.getName();
 		if (appName == null || appName.trim().isEmpty()) {
 			appName = sourceJar.getName();
@@ -49,6 +56,32 @@ final class J2meInstaller {
 		config.applyTo(profile);
 		return new PreparedApp(appName, conversionDirectory, profile,
 				privateVm ? sourceJar : null, descriptor);
+	}
+
+	static File fileSystemRoot() {
+		return new File(Config.getEmulatorDir(), Config.FS_DIR);
+	}
+
+	// Seed the handset's scratchpad once. It can contain progress after the first run.
+	static void importScratchpad(File jar, File drive) throws IOException {
+		String name = jar.getName();
+		int dot = name.lastIndexOf('.');
+		if (dot <= 0) return;
+		String stem = name.substring(0, dot);
+		if (stem.equals(".") || stem.equals("..")) return;
+		File source = new File(jar.getParentFile(), stem + ".sp");
+		if (!source.isFile()) return;
+		File dir = new File(drive, "scratchpad/" + stem + "/0");
+		File target = new File(dir, source.getName());
+		if (target.exists()) return;
+		if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create scratchpad: " + dir);
+		File temp = File.createTempFile("scratchpad", ".tmp", dir);
+		try {
+			FileUtils.copyFileUsingChannel(source, temp);
+			if (!temp.renameTo(target)) throw new IOException("Cannot install scratchpad: " + target);
+		} finally {
+			deleteIfExists(temp);
+		}
 	}
 
 	private static void convert(File sourceJar, Descriptor descriptor, File conversionDirectory)

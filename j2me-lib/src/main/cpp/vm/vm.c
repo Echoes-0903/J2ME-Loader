@@ -58,6 +58,11 @@ static nj_u4 monotonic_ms(void) {
     return (nj_u4)(now.tv_sec * 1000 + now.tv_nsec / 1000000);
 }
 
+static void sleep_ms(void *ud, nj_u4 ms) {
+    struct timespec delay = {ms / 1000, (ms % 1000) * 1000000L};
+    nanosleep(&delay, NULL);
+}
+
 static nj_u4 millis(void *ud) {
     Runtime *runtime = ud;
     return runtime->frozen ? runtime->frozen_at : monotonic_ms() - runtime->offset;
@@ -84,6 +89,7 @@ static void dispose(JNIEnv *env, Runtime *runtime) {
     if (runtime->app) nj_app_close(runtime->vm, runtime->app);
     if (runtime->vm) nj_vm_destroy(runtime->vm);
     if (runtime->jar) (*env)->DeleteGlobalRef(env, runtime->jar);
+    free((void *)runtime->port.fs_dir);
     free(runtime);
 }
 
@@ -93,13 +99,17 @@ static void set_touch(nj_vm *vm, jboolean enabled) {
     else vm->midp_flags &= ~NJ_MIDP_HAS_POINTER;
 }
 
-static Runtime *create(JNIEnv *env, jobject jar, int width, int height, int touch, int jit) {
+static Runtime *create(JNIEnv *env, jobject jar, int width, int height, int touch, int jit,
+                       const char *fs_dir) {
     Runtime *runtime = calloc(1, sizeof(*runtime));
     if (!runtime) return NULL;
+    runtime->port.fs_dir = strdup(fs_dir);
+    if (!runtime->port.fs_dir) goto fail;
     runtime->port.ud = runtime;
     runtime->port.width = width;
     runtime->port.height = height;
     runtime->port.millis = millis;
+    runtime->port.sleep_ms = sleep_ms;
     runtime->port.log = log_message;
     // nj_vm_create installs the baseline JIT only when all three callbacks exist.
     if (jit) {
@@ -110,7 +120,8 @@ static Runtime *create(JNIEnv *env, jobject jar, int width, int height, int touc
     // The ZIP reader retains the mapped bytes until nj_app_close.
     runtime->jar = (*env)->NewGlobalRef(env, jar);
     if (!runtime->jar) goto fail;
-    nj_vm *vm = runtime->vm = nj_vm_create(&runtime->port, 0);
+    // Start at the default 16 MiB and grow on demand for decoded ARGB assets.
+    nj_vm *vm = runtime->vm = nj_vm_create_with_heap_limit(&runtime->port, 0, 64u * 1024u * 1024u);
     if (!vm) goto fail;
     if (jit && !nj_jit_get_stats(vm, NULL))
         __android_log_write(ANDROID_LOG_WARN, "J2meVm", "JIT unavailable, using interpreter");
@@ -129,8 +140,12 @@ fail:
 
 JNIEXPORT jlong JNICALL
 Java_javax_microedition_shell_PrivateMidlet_open(JNIEnv *env, jclass cls, jobject jar,
-                                                jstring name, jint width, jint height, jboolean touch, jboolean jit) {
-    Runtime *runtime = create(env, jar, width, height, touch, jit);
+                                                jstring name, jint width, jint height, jboolean touch,
+                                                jboolean jit, jstring fs_dir) {
+    const char *path = (*env)->GetStringUTFChars(env, fs_dir, NULL);
+    if (!path) return 0;
+    Runtime *runtime = create(env, jar, width, height, touch, jit, path);
+    (*env)->ReleaseStringUTFChars(env, fs_dir, path);
     if (!runtime) return 0;
     nj_vm *vm = runtime->vm;
     const char *class_name = (*env)->GetStringUTFChars(env, name, NULL);
@@ -181,7 +196,9 @@ Java_javax_microedition_shell_PrivateMidlet_frame(JNIEnv *env, jclass cls, jlong
                                                  jintArray pixels, jboolean touch) {
     Runtime *runtime = (Runtime *)handle;
     nj_vm *vm = runtime->vm;
-    nj_vm_set_halt_after_ms(vm, 2000);
+    // Some titles sleep for two seconds inside paint(). Leave room for drawing
+    // and scheduling, but still return before the host lifecycle timeout (5 s).
+    nj_vm_set_halt_after_ms(vm, 4000);
     set_touch(vm, touch);
     nj_status status = nj_midp_frame(vm);
     // A rejected block already fell back to interpretation. Tear down only after dispatch returns.
@@ -284,7 +301,7 @@ Java_javax_microedition_shell_PrivateMidlet_restore(JNIEnv *env, jclass cls, jlo
     // A failed load can invalidate the target. Never load into the live VM.
     // Preserve the current engine choice, never the old VM's compiled code or counters.
     Runtime *next = create(env, old->jar, screen->width, screen->height, touch,
-                           nj_jit_get_stats(old->vm, NULL));
+                           nj_jit_get_stats(old->vm, NULL), old->port.fs_dir);
     if (!next) return 0;
     nj_vm *vm = next->vm;
     jbyte *data = (*env)->GetByteArrayElements(env, state, NULL);
