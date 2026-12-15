@@ -226,6 +226,20 @@ static int nj_midp_pointer_inner(nj_vm *vm, int x, int y, int kind);]=]
 # Loader.load(String) may refer directly to a texture. Reuse the existing
 # external-image path and return the single Image2D as an Object3D array.
 adapt_builtin(midp/nj_lib_m3g
+    "static nj_u4 sw_span_flat_texargb("
+    [=[#include "android_span.h"
+static nj_u4 sw_span_flat_texargb(]=]
+    [=[    const int fog_here = fog_state;
+
+    if (!st_outer) {]=]
+    [=[    const int fog_here = fog_state;
+
+    if (sw->wrap_s == 241 && sw->wrap_t == 241 && bpp4 && sw->texfunc == 228 &&
+        (flat >> 24) == 255 && sw->blend == 64 && !sw->athresh && !sw->fog &&
+        !fog_here && dtest && dwrite && awrite)
+        return android_repeat_span(p);
+
+    if (!st_outer) {]=]
     # ARM64 floor rounds in one instruction. Keep the upper-edge correction
     # for tiny negative coordinates that round back to 1.0f.
     [=[fs = s - (float)(nj_s4)s;
@@ -574,11 +588,34 @@ adapt_builtin(core/nj_jit
     "map = jit_map_for(jit, m);" "map = m == jit->cur_method ? jit->cur_map : jit_map_for(jit, m);"
     "int nj_jit_probe("
     [=[#if NJ_JIT_HOST_SUPPORTED
+static __attribute__((noinline)) int android_probe_candidate(nj_vm *, const nj_frame *,
+        nj_u4, nj_value *, nj_u4, nj_jit_ticket *);
 static __attribute__((noinline)) int android_probe_hot(nj_vm *, const nj_method *,
         nj_u4, nj_u4, nj_u2 *, nj_jit_ticket *);
 #endif
 
 int nj_jit_probe(]=]
+    # A refused site stays refused until its method map is discarded. Keep
+    # the normal probe (and its stack frame) off this common negative path.
+    [=[    const nj_method *m;
+    nj_u2 *cell, v;
+    nj_u2 *map;]=] ""
+    "    ticket->entry = NULL;"
+    [=[    if (fr->m == jit->cur_method && jit->cur_map && !jit->allocation_backoff &&
+        jit->cur_map[pc] == JIT_CELL_REFUSED) {
+        JIT_DETAIL(jit, negative_hits);
+        return 0;
+    }
+    return android_probe_candidate(vm, fr, pc, sp, budget, ticket);
+}
+
+static int android_probe_candidate(nj_vm *vm, const nj_frame *fr, nj_u4 pc,
+                                   nj_value *sp, nj_u4 budget, nj_jit_ticket *ticket)
+{
+    struct nj_jit *jit = vm->jit;
+    const nj_method *m;
+    nj_u2 *cell, v, *map;
+    ticket->entry = NULL;]=]
     "    /* Probe-only mode records"
     [=[    return android_probe_hot(vm, m, pc, budget, cell, ticket);
 }
