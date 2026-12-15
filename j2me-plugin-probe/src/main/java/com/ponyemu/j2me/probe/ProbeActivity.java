@@ -131,6 +131,8 @@ public final class ProbeActivity extends Activity implements J2mePlugin.Callback
             if (engine != null) {
                 session.setOptions(Collections.singletonMap(J2mePlugin.EXECUTION_ENGINE, engine));
             }
+            String jit = getIntent().getStringExtra(J2mePlugin.ARM64_JIT);
+            if (jit != null) session.setOptions(Collections.singletonMap(J2mePlugin.ARM64_JIT, jit));
             session.startGame(jar.getAbsolutePath(), conversion.getAbsolutePath());
             session.resume();
             fireButton.setEnabled(true);

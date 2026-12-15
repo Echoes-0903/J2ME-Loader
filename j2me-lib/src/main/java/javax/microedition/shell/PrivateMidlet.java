@@ -24,6 +24,7 @@ final class PrivateMidlet extends MIDlet {
 	private final Handler midletThread = new Handler(Looper.myLooper());
 	private final File jar;
 	private final String mainClass;
+	private final boolean jit;
 	private final Failure failure;
 	private final VmCanvas canvas = new VmCanvas();
 	private final Runnable repaint = canvas::repaint;
@@ -52,8 +53,9 @@ final class PrivateMidlet extends MIDlet {
 		return true;
 	}
 
-	PrivateMidlet(File jar, String mainClass, Failure failure) {
+	PrivateMidlet(File jar, String mainClass, boolean jit, Failure failure) {
 		this.jar = jar;
+		this.jit = jit;
 		this.mainClass = mainClass.replace('.', '/');
 		this.failure = failure;
 	}
@@ -65,7 +67,7 @@ final class PrivateMidlet extends MIDlet {
 			try (FileInputStream input = new FileInputStream(jar)) {
 				FileChannel channel = input.getChannel();
 				ByteBuffer bytes = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
-				handle = open(bytes, mainClass, canvas.getWidth(), canvas.getHeight(), canvas.hasPointerEvents());
+				handle = open(bytes, mainClass, canvas.getWidth(), canvas.getHeight(), canvas.hasPointerEvents(), jit);
 				if (handle != 0) {
 					states = new VmStateFile(bytes, canvas.getWidth(), canvas.getHeight(), blobLimit(handle));
 				}
@@ -144,7 +146,7 @@ final class PrivateMidlet extends MIDlet {
 	private static native int blobLimit(long handle);
 	private static native byte[] snapshot(long handle);
 	private static native long restore(long handle, byte[] payload, int[] pixels, boolean running, boolean touch);
-	private static native long open(ByteBuffer jar, String name, int width, int height, boolean touch);
+	private static native long open(ByteBuffer jar, String name, int width, int height, boolean touch, boolean jit);
 	private static native boolean lifecycle(long handle, boolean pause);
 	private static native void close(long handle);
 	private static native int frame(long handle, int[] pixels, boolean touch);

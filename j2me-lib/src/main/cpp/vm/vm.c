@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/mman.h>
 #include <nj2me/nj.h>
 #include <nj2me/nj_app.h>
 #include "nj_midp.h"
@@ -16,7 +17,40 @@ typedef struct {
     nj_u4 offset;
     int frozen;
     int guest_paused;
+    int jit_failed;
 } Runtime;
+
+// The port gives each block its own mapping. Linux rounds lengths to the device page size.
+static void *code_alloc(void *ud, nj_size size) {
+    Runtime *runtime = ud;
+    if (runtime->jit_failed) return NULL;
+    void *code = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (code != MAP_FAILED) return code;
+    runtime->jit_failed = 1;
+    return NULL;
+}
+
+static int code_commit(void *ud, void *code, nj_size size) {
+    __builtin___clear_cache((char *)code, (char *)code + size);
+    if (mprotect(code, size, PROT_READ | PROT_EXEC) == 0) return 0;
+    ((Runtime *)ud)->jit_failed = 1;
+    return -1;
+}
+
+static void code_free(void *ud, void *code, nj_size size) {
+    munmap(code, size);
+}
+
+static void log_jit(nj_vm *vm) {
+    nj_jit_stats stats;
+    if (nj_jit_get_stats(vm, &stats)) {
+        __android_log_print(ANDROID_LOG_DEBUG, "J2meVm",
+                "ARM64 JIT compiled=%llu executed=%llu bytecodes=%llu faults=%llu code=%zu",
+                (unsigned long long)stats.compiled_blocks, (unsigned long long)stats.executed_blocks,
+                (unsigned long long)stats.bytecodes, (unsigned long long)stats.faults,
+                (size_t)stats.code_bytes);
+    }
+}
 
 static nj_u4 monotonic_ms(void) {
     struct timespec now;
@@ -46,6 +80,7 @@ static void log_message(void *ud, int level, const char *message) {
 
 static void dispose(JNIEnv *env, Runtime *runtime) {
     if (!runtime) return;
+    if (runtime->vm) log_jit(runtime->vm);
     if (runtime->app) nj_app_close(runtime->vm, runtime->app);
     if (runtime->vm) nj_vm_destroy(runtime->vm);
     if (runtime->jar) (*env)->DeleteGlobalRef(env, runtime->jar);
@@ -58,7 +93,7 @@ static void set_touch(nj_vm *vm, jboolean enabled) {
     else vm->midp_flags &= ~NJ_MIDP_HAS_POINTER;
 }
 
-static Runtime *create(JNIEnv *env, jobject jar, int width, int height, int touch) {
+static Runtime *create(JNIEnv *env, jobject jar, int width, int height, int touch, int jit) {
     Runtime *runtime = calloc(1, sizeof(*runtime));
     if (!runtime) return NULL;
     runtime->port.ud = runtime;
@@ -66,11 +101,19 @@ static Runtime *create(JNIEnv *env, jobject jar, int width, int height, int touc
     runtime->port.height = height;
     runtime->port.millis = millis;
     runtime->port.log = log_message;
+    // nj_vm_create installs the baseline JIT only when all three callbacks exist.
+    if (jit) {
+        runtime->port.code_alloc = code_alloc;
+        runtime->port.code_commit = code_commit;
+        runtime->port.code_free = code_free;
+    }
     // The ZIP reader retains the mapped bytes until nj_app_close.
     runtime->jar = (*env)->NewGlobalRef(env, jar);
     if (!runtime->jar) goto fail;
     nj_vm *vm = runtime->vm = nj_vm_create(&runtime->port, 0);
     if (!vm) goto fail;
+    if (jit && !nj_jit_get_stats(vm, NULL))
+        __android_log_write(ANDROID_LOG_WARN, "J2meVm", "JIT unavailable, using interpreter");
     if (!nj_midp_screen(vm)) goto fail;
     set_touch(vm, touch);
     nj_vm_set_device(vm, nj_device_default());
@@ -86,8 +129,8 @@ fail:
 
 JNIEXPORT jlong JNICALL
 Java_javax_microedition_shell_PrivateMidlet_open(JNIEnv *env, jclass cls, jobject jar,
-                                                jstring name, jint width, jint height, jboolean touch) {
-    Runtime *runtime = create(env, jar, width, height, touch);
+                                                jstring name, jint width, jint height, jboolean touch, jboolean jit) {
+    Runtime *runtime = create(env, jar, width, height, touch, jit);
     if (!runtime) return 0;
     nj_vm *vm = runtime->vm;
     const char *class_name = (*env)->GetStringUTFChars(env, name, NULL);
@@ -136,10 +179,17 @@ Java_javax_microedition_shell_PrivateMidlet_close(JNIEnv *env, jclass cls, jlong
 JNIEXPORT jint JNICALL
 Java_javax_microedition_shell_PrivateMidlet_frame(JNIEnv *env, jclass cls, jlong handle,
                                                  jintArray pixels, jboolean touch) {
-    nj_vm *vm = ((Runtime *)handle)->vm;
+    Runtime *runtime = (Runtime *)handle;
+    nj_vm *vm = runtime->vm;
     nj_vm_set_halt_after_ms(vm, 2000);
     set_touch(vm, touch);
     nj_status status = nj_midp_frame(vm);
+    // A rejected block already fell back to interpretation. Tear down only after dispatch returns.
+    if (runtime->jit_failed) {
+        __android_log_write(ANDROID_LOG_WARN, "J2meVm", "JIT code mapping failed, using interpreter");
+        nj_jit_disable(vm);
+        runtime->jit_failed = 0;
+    }
     if (nj_vm_set_halt_after_ms(vm, 0) || status != NJ_OK) return -1;
     if (!nj_vm_running(vm)) return nj_vm_exit_code(vm) == 0 ? 0 : -1;
     nj_surface *screen = nj_midp_screen(vm);
@@ -232,7 +282,9 @@ Java_javax_microedition_shell_PrivateMidlet_restore(JNIEnv *env, jclass cls, jlo
         !snapshot_ready(old->vm)) return 0;
 
     // A failed load can invalidate the target. Never load into the live VM.
-    Runtime *next = create(env, old->jar, screen->width, screen->height, touch);
+    // Preserve the current engine choice, never the old VM's compiled code or counters.
+    Runtime *next = create(env, old->jar, screen->width, screen->height, touch,
+                           nj_jit_get_stats(old->vm, NULL));
     if (!next) return 0;
     nj_vm *vm = next->vm;
     jbyte *data = (*env)->GetByteArrayElements(env, state, NULL);

@@ -16,11 +16,13 @@ import ru.woesss.j2me.jar.Descriptor;
 /** Embedded loader variant that does not require the launcher application's ACRA setup. */
 final class EmbeddedMicroLoader extends MicroLoader {
 	private final J2meInstaller.PreparedApp app;
+	private final boolean jit;
 	private final PrivateMidlet.Failure failure;
 
-	EmbeddedMicroLoader(Context context, J2meInstaller.PreparedApp app, PrivateMidlet.Failure failure) {
+	EmbeddedMicroLoader(Context context, J2meInstaller.PreparedApp app, boolean jit, PrivateMidlet.Failure failure) {
 		super(context, app.directory.getAbsolutePath());
 		this.app = app;
+		this.jit = jit;
 		this.failure = failure;
 	}
 
@@ -29,7 +31,7 @@ final class EmbeddedMicroLoader extends MicroLoader {
 			IllegalAccessException, NoSuchMethodException, InvocationTargetException, IOException {
 		if (app.rawJar == null) return super.loadMIDlet(mainClass);
 		AppClassLoader.setDataDir(app.directory);
-		return new PrivateMidlet(app.rawJar, mainClass, failure);
+		return new PrivateMidlet(app.rawJar, mainClass, jit, failure);
 	}
 
 	@Override

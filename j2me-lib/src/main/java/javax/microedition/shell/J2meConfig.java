@@ -67,6 +67,15 @@ public final class J2meConfig {
 	private final LinkedHashMap<String, JsonElement> values = new LinkedHashMap<>();
 
 	private boolean privateVmEnabled;
+	private boolean arm64JitEnabled;
+
+	public void setArm64JitEnabled(boolean enabled) {
+		arm64JitEnabled = enabled;
+	}
+
+	boolean isArm64JitEnabled() {
+		return arm64JitEnabled;
+	}
 
 	/** Execution is selected by the host, independently of the upstream profile JSON. */
 	public void setPrivateVmEnabled(boolean enabled) {

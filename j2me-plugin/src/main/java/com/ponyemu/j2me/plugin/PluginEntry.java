@@ -67,17 +67,18 @@ public final class PluginEntry implements J2mePlugin {
         }
 
         @Override public void setOptions(Map<String, String> options) {
-            if (!options.containsKey(EXECUTION_ENGINE)) {
-                config.setAll(options);
-                return;
-            }
             Map<String, String> profile = new LinkedHashMap<>(options);
             String engine = profile.remove(EXECUTION_ENGINE);
-            if (!"art".equals(engine) && !"private".equals(engine)) {
+            String jit = profile.remove(ARM64_JIT);
+            if (engine != null && !"art".equals(engine) && !"private".equals(engine)) {
                 throw new IllegalArgumentException("Unknown execution engine: " + engine);
             }
+            if (jit != null && !"true".equals(jit) && !"false".equals(jit)) {
+                throw new IllegalArgumentException("Invalid ARM64 JIT setting: " + jit);
+            }
             config.setAll(profile);
-            config.setPrivateVmEnabled("private".equals(engine));
+            if (engine != null) config.setPrivateVmEnabled("private".equals(engine));
+            if (jit != null) config.setArm64JitEnabled(Boolean.parseBoolean(jit));
         }
         @Override public boolean isTouchInputEnabled() { return Boolean.TRUE.equals(config.get(TOUCH_INPUT)); }
         @Override public boolean setTouchInputEnabled(boolean enabled) { return runtime.setTouchInputEnabled(enabled); }

@@ -246,26 +246,27 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 		MediaRuntimeAudio.setMidiSoundBank(midiSoundBank);
 		MediaRuntimeAudio.setHostPaused(true);
 		boolean privateVm = config.isPrivateVmEnabled();
+		boolean jit = privateVm && config.isArm64JitEnabled();
 		setState(State.PREPARING);
 
 		worker.execute(() -> {
 			try {
 				J2meInstaller.PreparedApp prepared = J2meInstaller.prepare(
 						midletJar, conversionDirectory, config, privateVm);
-				mainHandler.post(() -> startPrepared(prepared));
+				mainHandler.post(() -> startPrepared(prepared, jit));
 			} catch (Throwable error) {
 				mainHandler.post(() -> fail(error));
 			}
 		});
 	}
 
-	private void startPrepared(J2meInstaller.PreparedApp prepared) {
+	private void startPrepared(J2meInstaller.PreparedApp prepared, boolean jit) {
 		if (closed || finished || state != State.PREPARING) {
 			return;
 		}
 		try {
 			appName = prepared.name;
-			MicroLoader loader = new EmbeddedMicroLoader(activity, prepared, this::fail);
+			MicroLoader loader = new EmbeddedMicroLoader(activity, prepared, jit, this::fail);
 			loader.setConfiguration(prepared.profile);
 			if (!loader.init()) {
 				throw new IllegalStateException("MIDlet configuration was not created");

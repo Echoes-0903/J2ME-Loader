@@ -20,6 +20,7 @@ public interface J2mePlugin {
     String TOUCH_INPUT = "TouchInput";
     /** Optional startup setting for builds with the interpreter. Values are "art" (default) and "private". */
     String EXECUTION_ENGINE = "ExecutionEngine";
+    String ARM64_JIT = "Arm64Jit";
 
     int apiVersion();
 
