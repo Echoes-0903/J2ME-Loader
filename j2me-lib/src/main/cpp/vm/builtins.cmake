@@ -342,6 +342,15 @@ nj_status nj_vm_monitor_wait(nj_vm *vm, nj_thread *t, nj_ref obj, nj_s8 timeout_
     t->wait_depth = t->mon_depth[i];]=])
 
 adapt_builtin(core/nj_interp
+    # Only publish pc/sp for class initialization if it can still run Java.
+    "if (njgf_e_->kind == NJ_LINK_FIELD_STATIC) {"
+    "if (njgf_e_->kind == NJ_LINK_FIELD_STATIC && njgf_f_->owner->state != NJ_CLASS_READY) {"
+    "if (e->kind == NJ_LINK_FIELD_STATIC) {"
+    "if (e->kind == NJ_LINK_FIELD_STATIC && f->owner->state != NJ_CLASS_READY) {"
+    [=[} else {
+                /* invokespecial / invokestatic: initialise the owner first.]=]
+    [=[} else if (target->owner->state != NJ_CLASS_READY) {
+                /* invokespecial / invokestatic: initialise the owner first.]=]
     [=[    for (;;) {
         nj_u1 op;
         nj_u4 op_pc;]=]
@@ -353,3 +362,62 @@ adapt_builtin(core/nj_interp
     for (;;) {
         nj_u1 op;
         nj_u4 op_pc;]=])
+
+# Android's ARM64 blocks take the live VM in x3 in addition to the standard arguments.
+adapt_builtin(core/nj_jit
+    "nj_jit_fn fn;" "nj_u4 (*fn)(nj_value *, nj_value *, nj_u4, nj_vm *);"
+    "fn(incoming, fr->locals, budget)" "fn(incoming, fr->locals, budget, vm)")
+
+adapt_builtin(core/nj_jit_arm64
+    "static void a64_emit(a64_writer"
+    [=[#include "android_jit.h"
+
+static void a64_emit(a64_writer]=]
+    "/* bti c */" "/* bti c */
+    a64_u32(w, 0xaa0303e0u | A64_VM); /* mov x6, x3 */"
+
+    # ARM64 checks the divisor before writing either operand. Its fault exit
+    # already records the exact PC, stack delta and completed bytecode count.
+    [=[        /* A throwing division may not follow mutations: the interpreter has to
+         * observe the incoming stack when it re-executes the instruction. */
+        if ((b.op == 0x6cu || b.op == 0x70u) && n != 0u) break;]=] ""
+    [=[static int a64_terminates(const a64_bytecode *b)
+{
+    return b->op == 0x6cu || b->op == 0x70u;
+}]=] ""
+    "        if (a64_terminates(&b)) break;" ""
+
+    # Never run class initializers in generated code.
+    "case 0xb4: /* getfield */"
+    [=[case 0xb2: case 0xb3: {
+        if (left < 3u) return 0;
+        const nj_field *f = nj_jit_static_field(vm, m->owner, ((unsigned)code[1] << 8) | code[2]);
+        if (!f || f->owner->state != NJ_CLASS_READY) return 0;
+        b->field = f;
+        b->length = 3u;
+        b->need = op == 0xb3 ? f->width : 0;
+        b->change = op == 0xb3 ? -(int)f->width : f->width;
+        return 1;
+    }
+    case 0xb4: /* getfield */]=]
+    "case 0xb4: { /* getfield:"
+    "case 0xb2: case 0xb3: android_static(w, b, top); return;
+    case 0xb4: { /* getfield:"
+
+    # Extend both the decoder and emitter. Keep aastore's assignability check in Java dispatch.
+    "case 0x2e:" "case 0x32: case 0x33: case 0x34: case 0x35: case 0x2e:"
+    "case 0x4f:" "case 0x54: case 0x55: case 0x56: case 0x4f:"
+    [=[a64_guard_null(w, A64_T0, fault);
+        a64_load(w, A64_T1, A64_SP_ARG, top -]=]
+    [=[android_array_guard(w, fault);
+        unsigned kind = android_array_kind(op);
+        unsigned shift = android_array_shift(kind);
+        a64_load(w, A64_T1, A64_SP_ARG, top -]=]
+    "a64_guard_eq(w, A64_T2, NJ_ARRAY_T_INT, fault);" "android_array_type(w, kind, fault);"
+    "a64_add_shifted(w, A64_T2, A64_T2, A64_T1, 2);" "a64_add_shifted(w, A64_T2, A64_T2, A64_T1, shift);"
+    [=[a64_load(w, A64_T0, A64_T2, 0, 0);
+        a64_store(w, A64_T0, A64_SP_ARG, top - 16, 0);]=]
+    [=[a64_mem_sized(w, A64_T0, A64_T2, 0, shift, 1, kind == NJ_ARRAY_T_BYTE || kind == NJ_ARRAY_T_SHORT);
+        if (kind == NJ_ARRAY_T_BYTE) android_byte_result(w);
+        a64_store(w, A64_T0, A64_SP_ARG, top - 16, kind == NJ_ARRAY_T_REF);]=]
+    "a64_store(w, A64_T1, A64_T2, 0, 0);" "a64_mem_sized(w, A64_T1, A64_T2, 0, shift, 0, 0);")
