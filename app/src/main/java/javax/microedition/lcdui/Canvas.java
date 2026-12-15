@@ -688,6 +688,11 @@ public abstract class Canvas extends Displayable {
 		return true;
 	}
 
+	/** Runs under bufferLock once the current paint is complete. */
+	protected void copyPaintBuffer(Bitmap target) {
+		offscreen.copyTo(offscreenCopy);
+	}
+
 	public final void repaint() {
 		repaint(0, 0, width, height);
 	}
@@ -1022,7 +1027,7 @@ public abstract class Canvas extends Displayable {
 			}
 			if (isPaintBufferDirty()) {
 				synchronized (bufferLock) {
-					offscreen.copyTo(offscreenCopy);
+					copyPaintBuffer(offscreenCopy.getBitmap());
 				}
 			}
 			if (ContextHolder.getExternalVideoOutput() == null

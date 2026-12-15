@@ -190,13 +190,14 @@ final class PrivateMidlet extends MIDlet {
 						&& (session.vmUi == null || !session.vmUi.visible());
 				restoredFrame = false;
 			}
-			if (changed) {
-				// The guest replaces the whole opaque screen. Keep the raw array for frame comparison.
-				Bitmap target = g.getBitmap();
-				if (target.hasAlpha()) target.setHasAlpha(false);
-				target.setPixels(pixels, 0, getWidth(), 0, 0, getWidth(), getHeight());
-			}
 			frameReady = true;
+		}
+
+		@Override
+		protected void copyPaintBuffer(Bitmap target) {
+			// The VM always supplies a complete frame. Avoid a second full bitmap blit.
+			if (target.hasAlpha()) target.setHasAlpha(false);
+			target.setPixels(pixels, 0, getWidth(), 0, 0, getWidth(), getHeight());
 		}
 
 		@Override protected void keyPressed(int key) { send(1, key, 0, 0); }

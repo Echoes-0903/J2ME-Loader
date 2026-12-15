@@ -24,7 +24,7 @@ typedef struct {
     jlong screen_id;
     int frozen;
     int guest_paused;
-    int jit_failed;
+    _Atomic int jit_failed;
     VirtualTarget virtual_targets[64];
     nj_class *reference_class;
     int marked_reference;

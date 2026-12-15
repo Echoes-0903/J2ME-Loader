@@ -2,6 +2,8 @@
 
 #include <time.h>
 
+_Static_assert(offsetof(struct nj_jit, base) == 0, "Interpreter expects the engine at offset zero");
+
 static inline nj_u4 android_compile_clock(void) {
     struct timespec ts;
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
@@ -16,17 +18,43 @@ void android_jit_begin_frame(nj_vm *vm) {
     jit->frame_start = android_compile_clock();
     jit->compile_ns = jit->compiled_this_frame = 0;
     jit->reserve_ns = 0;
+    // Only swap code between guest ticks. A recycled slot must never
+    // accept a trace built for the previous occupant.
+    AndroidTrace *trace;
+    while (jit->compiler && (trace = android_completed(jit->compiler))) {
+        nj_jit_entry *e = &jit->entries[trace->slot];
+        if (trace->code && e->generation == trace->generation && !jit->code_refused[trace->slot]) {
+            const nj_port *port = vm->port;
+            port->code_free(port->ud, e->code, e->block.size);
+            jit->stats.code_bytes = jit->stats.code_bytes - e->block.size + trace->block.size;
+            if (jit->stats.code_bytes > jit->stats.peak_code_bytes)
+                jit->stats.peak_code_bytes = jit->stats.code_bytes;
+            e->code = trace->code;
+            trace->code = NULL;
+            e->block = trace->block;
+            memset(e->links, 0, sizeof(e->links));
+        }
+        android_release(jit->compiler);
+    }
 }
 
 static inline int android_compile_full(const struct nj_jit *jit) {
     return jit->compiled_this_frame >= COMPILE_SLOTS || jit->compile_ns >= BASE_COMPILE_NS + jit->reserve_ns;
 }
 
-// Warm method entries first. Keep the final slots and extra time for
-// them and for sites that reach the full threshold while waiting.
-static inline unsigned android_heat_threshold(const struct nj_jit *jit, nj_u4 pc) {
+_Static_assert(NJ_JIT_HOT_THRESHOLD == 128, "Cold cell reserves seven bits for heat");
+
+// A cold cell holds a seven-bit hit count and the first tick in units of four.
+// A wrap can only make a cold site eligible for the normal early tier again.
+static inline unsigned android_heat_threshold(const struct nj_jit *jit, nj_u4 pc, nj_u2 heat) {
     if (jit->stats.compiled_blocks >= NJ_JIT_CACHE_ENTRIES * 3 / 4 ||
         android_compile_full(jit)) return NJ_JIT_HOT_THRESHOLD;
+    // Defer sparse sites until the full threshold. Frequent methods and
+    // loop bodies can amortize compilation over many more native entries.
+    if ((heat & 127u) >= NJ_JIT_HOT_THRESHOLD / 2 - 1) {
+        unsigned age = ((jit->vm->frames >> 2) - (heat >> 7)) & 127u;
+        if (age >= NJ_JIT_HOT_THRESHOLD / 4) return NJ_JIT_HOT_THRESHOLD;
+    }
     if (!pc) return NJ_JIT_HOT_THRESHOLD / 2;
     if (jit->compile_ns >= BASE_COMPILE_NS || jit->compiled_this_frame >= COMPILE_SLOTS * 3 / 4)
         return NJ_JIT_HOT_THRESHOLD;
@@ -70,37 +98,15 @@ static nj_jit_entry *jit_entry_find(struct nj_jit *jit, const nj_method *m,
     return NULL;
 }
 
-// Only replace an entry after the native chain has returned. Incoming links
-// reference the stable entry and check its current budget and stack bounds.
-static __attribute__((noinline)) void android_promote(struct nj_jit *jit, nj_jit_entry *e) {
-    nj_u1 bytes[NJ_JIT_MAX_CODE_BYTES];
-    nj_jit_block block;
+// Submission runs after the native chain returned. Never stall the VM
+// for a full queue. Let the existing block earn another promotion.
+static void android_promote(struct nj_jit *jit, nj_jit_entry *e) {
     const nj_jit_entry *next = e->links[e->hot_exit];
-    if (next->pc == e->block.next_pc &&
-        e->block.nfaults + next->block.nfaults > NJ_JIT_MAX_FAULTS) return;
-    if (!android_compile_path(jit->vm, e->method, e->pc, next->pc, next->block.next_pc,
-                              bytes, sizeof(bytes), &block))
-        return;
-
-    const nj_port *port = jit->vm->port;
-    void *code = port->code_alloc(port->ud, block.size);
-    if (!code) {
-        jit->stats.memory_failures++;
-        return;
-    }
-    memcpy(code, bytes, block.size);
-    if (port->code_commit(port->ud, code, block.size)) {
-        port->code_free(port->ud, code, block.size);
-        jit->stats.commit_failures++;
-        return;
-    }
-    port->code_free(port->ud, e->code, e->block.size);
-    jit->stats.code_bytes = jit->stats.code_bytes - e->block.size + block.size;
-    if (jit->stats.code_bytes > jit->stats.peak_code_bytes)
-        jit->stats.peak_code_bytes = jit->stats.code_bytes;
-    e->code = code;
-    e->block = block;
-    memset(e->links, 0, sizeof(e->links));
+    if (!jit->compiler || (next->pc == e->block.next_pc &&
+        e->block.nfaults + next->block.nfaults > NJ_JIT_MAX_FAULTS)) return;
+    if (!android_submit(jit->compiler, jit->vm, e->method, e->pc, next->pc,
+                        next->block.next_pc, e - jit->entries, e->generation))
+        e->streak = 0;
 }
 
 // No allocation, host call or code patching between blocks. Links are

@@ -1,9 +1,20 @@
 #pragma once
 
-int android_compile_method(nj_vm *, const nj_method *, nj_u1 *, nj_size, nj_jit_block *, nj_u4 *receivers, nj_u4 *arrays);
+typedef struct AndroidCompiler AndroidCompiler;
+typedef struct {
+    nj_u4 slot, generation;
+    nj_jit_block block;
+    void *code;
+} AndroidTrace;
 
-int android_compile_path(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 trace, nj_u4 end,
-                         nj_u1 *buf, nj_size capacity, nj_jit_block *out);
+AndroidCompiler *android_compiler_create(const nj_port *port);
+void android_compiler_destroy(AndroidCompiler *);
+int android_submit(AndroidCompiler *, nj_vm *, const nj_method *, nj_u4 pc, nj_u4 trace,
+                   nj_u4 end, nj_u4 slot, nj_u4 generation);
+AndroidTrace *android_completed(AndroidCompiler *);
+void android_release(AndroidCompiler *);
+
+int android_compile_method(nj_vm *, const nj_method *, nj_u1 *, nj_size, nj_jit_block *, nj_u4 *receivers, nj_u4 *arrays);
 
 // The generated entry takes a stack pointer, the shared native exit takes
 // its encoded result in the same register. Clang enforces a tail branch.

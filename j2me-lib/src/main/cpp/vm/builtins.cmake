@@ -690,6 +690,15 @@ int android_push_java(nj_vm *, nj_thread *, nj_method *, nj_u2, nj_value **, nj_
 
 # Link only compiled exits in the same method. Executable mappings stay RX.
 adapt_builtin(core/nj_jit
+    # NJ_FUSION_ALLOWED compares the engine and JIT addresses.
+    "struct nj_jit {" [=[#include "android_chain.h"
+struct nj_jit {]=]
+    "    struct nj_engine base;" "    struct nj_engine base;
+    AndroidCompiler *compiler;"
+    "        jit->vm = vm;" "        jit->vm = vm;
+        jit->compiler = android_compiler_create(vm->port);"
+    "    vm->jit = NULL;" "    if (jit->compiler) android_compiler_destroy(jit->compiler);
+    vm->jit = NULL;"
     "static int jit_guard(struct nj_jit *jit, const nj_jit_block *b,"
     "static int jit_guard(struct nj_jit *jit, const nj_jit_entry *entry,"
     "    (void)jit;
@@ -717,7 +726,8 @@ adapt_builtin(core/nj_jit
     int whole = pc == 0 && android_compile_method(jit->vm, m, bytes, sizeof(bytes), &block, &receivers, &arrays);
     if (!whole && !NJ_JIT_COMPILE(jit->vm, m, pc, bytes, sizeof(bytes), &block)) {"
     "    jit->stats.compiled_blocks++;"
-    "    e->receivers = receivers;
+    "    e->generation = (nj_u4)jit->stats.compiled_blocks;
+    e->receivers = receivers;
     e->arrays = arrays;
     if (whole) jit->whole[jit_method_bucket(m)] = e;
     jit->stats.compiled_blocks++;"
@@ -779,7 +789,8 @@ static int android_probe_candidate(nj_vm *vm, const nj_frame *fr, nj_u4 pc,
     "    if ((v & JIT_CELL_STATE_MASK) == JIT_CELL_READY) {
         if (android_compile_full(jit)) return 0;"
     "    if ((nj_u4)v + 1u < (nj_u4)NJ_JIT_HOT_THRESHOLD) {"
-    "    if ((nj_u4)v + 1u < android_heat_threshold(jit, pc)) {"
+    [=[    if (!v) v = (nj_u2)(((vm->frames >> 2) & 127u) << 7);
+    if ((v & 127u) + 1u < android_heat_threshold(jit, pc, v)) {]=]
     "        e = jit_compile(jit, ticket->cell, fr->m, *pc);"
     "        nj_u4 started = android_compile_clock();
         e = jit_compile(jit, ticket->cell, fr->m, *pc);
@@ -794,7 +805,7 @@ static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budg
 {
     struct nj_jit *jit = vm->jit;
     /* Probe-only mode records]=]
-    "    nj_u4 pc;" "    nj_u4 pc, last_use, receivers, arrays;
+    "    nj_u4 pc;" "    nj_u4 pc, last_use, receivers, arrays, generation;
     nj_u1 hot_exit, streak;
     struct nj_jit_entry *links[NJ_JIT_MAX_EXITS];"
     "    nj_u1 code_next[JIT_CODE_SETS];" "    nj_u4 clock, compile_ns, compiled_this_frame, frame_start, reserve_ns;"
@@ -879,10 +890,6 @@ adapt_builtin(core/nj_jit_arm64
     "nj_u4 pc, a64_scan *s)" "nj_u4 pc, a64_scan *s, nj_u4 trace, nj_u4 end, int whole)"
     "    if (!a64_scan_build(vm, m, pc, &scan)) return 0;"
     "    if (!a64_scan_build(vm, m, pc, &scan, 0, m->code_len, 0)) return 0;"
-    "    if (capacity > NJ_JIT_MAX_CODE_BYTES) capacity = NJ_JIT_MAX_CODE_BYTES;
-    if (!a64_scan_build(vm, m, pc, &scan, 0, m->code_len, 0))"
-    "    if (capacity > NJ_JIT_MAX_CODE_BYTES) capacity = NJ_JIT_MAX_CODE_BYTES;
-    if (!a64_scan_build(vm, m, pc, &scan, trace, end, 0))"
     "while (pos < m->code_len && n < NJ_JIT_MAX_BLOCK_INSNS)"
     "while (pos < end && n < NJ_JIT_MAX_BLOCK_INSNS)"
     "        if (b.guarding && nfaults >= NJ_JIT_MAX_FAULTS) break;"
@@ -974,18 +981,20 @@ static int a64_decode(nj_vm]=]
     "int nj_arm64_compile(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u1 *buf,"
     [=[#include "android_flow.h"
 #include "android_method.h"
+#include "android_compiler.h"
 
-int nj_arm64_compile(nj_vm *vm, const nj_method *m, nj_u4 pc,
-                     nj_u1 *buf, nj_size capacity, nj_jit_block *out)
-{
-    return android_compile_path(vm, m, pc, 0, m ? m->code_len : 0, buf, capacity, out);
-}
-
-int android_compile_path(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 trace, nj_u4 end,
-                         nj_u1 *buf,]=]
-    "    if (!a64_emit_block(&w, &scan, capacity)) return 0;"
-    "    android_flow(&scan);
-    if (!a64_emit_block(&w, &scan, capacity)) return 0;"
+int nj_arm64_compile(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u1 *buf,]=]
+    "    a64_writer w;" ""
+    [=[    memset(&w, 0, sizeof(w));
+    w.buf = buf;
+    w.used = 0u;
+    w.capacity = capacity;
+    w.failed = 0;
+    w.nfixups = 0u;
+    if (!a64_emit_block(&w, &scan, capacity)) return 0;
+    if (w.used > capacity || w.failed) return 0;
+    scan.block.size = w.used;]=]
+    "    if (!android_emit_scan(&scan, buf, capacity)) return 0;"
     [=[        a64_mem_sized(w, A64_T2, A64_T0, A64_OBJ_LENGTH, 2, 1, 0);
         a64_guard_geu(w, A64_T1, A64_T2, fault);]=]
     [=[        if (!b->bounds_checked) {

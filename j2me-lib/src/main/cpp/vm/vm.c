@@ -88,7 +88,10 @@ static void log_message(void *ud, int level, const char *message) {
 
 static void dispose(JNIEnv *env, Runtime *runtime) {
     if (!runtime) return;
-    if (runtime->vm) log_stats(runtime->vm);
+    if (runtime->vm) {
+        log_stats(runtime->vm);
+        nj_jit_disable(runtime->vm); // join before releasing the app's class data
+    }
     if (runtime->app) nj_app_close(runtime->vm, runtime->app);
     if (runtime->vm) nj_vm_destroy(runtime->vm);
     if (runtime->audio) {
