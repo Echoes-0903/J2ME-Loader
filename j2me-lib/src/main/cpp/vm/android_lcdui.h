@@ -28,7 +28,7 @@ static int screen_pointer(nj_vm *vm, nj_ref d, int x, int y, int kind) {
         int index = list_scroll(count, selected, rows) + dy / row;
         if (index >= count) return 0;
         fput(vm, d, NJ_C_LIST, "lsIndex", D_INT, index);
-        if (fget(vm, d, NJ_C_LIST, "lsType", D_INT) == NJ_CHOICE_IMPLICIT)
+        if (fget(vm, d, NJ_C_LIST, "lsType", D_INT) != NJ_CHOICE_EXCLUSIVE)
             screen_activate(vm, d);
         nj_midp_repaint(vm);
         return 1;
@@ -36,6 +36,7 @@ static int screen_pointer(nj_vm *vm, nj_ref d, int x, int y, int kind) {
     return -1;
 }
 
+#include <zlib.h>
 #include "runtime.h"
 #include <nj2me/nj_vm.h>
 
@@ -46,39 +47,23 @@ static jstring ui_string(JNIEnv *env, nj_ref s) {
 static int text_change(nj_vm *vm, const nj_u2 *insert, int count, int edit);
 static nj_status cg_set_selected(nj_vm *vm, nj_ref self, nj_s4 at, int on);
 
-static int ui_has_images(nj_ref images, int count) {
-    for (int i = 0; images && i < count; ++i)
-        if (nj_array_get_ref(images, i)) return 1;
-    return 0;
-}
-
-// Called on the MIDP event queue. Fall back as a unit for mixed forms.
+// Only CustomItem and unknown displayables require the framebuffer.
 static jlong ui_current(Runtime *rt) {
     nj_vm *vm = rt->vm;
     nj_ref d = nj_midp_current(vm);
     if (!d) return 0;
-    if (isa(vm, d, NJ_C_LIST)) {
-        int type = fget(vm, d, NJ_C_LIST, "lsType", D_INT);
-        if (type != NJ_CHOICE_EXCLUSIVE && type != NJ_CHOICE_IMPLICIT) return 0;
-        if (ui_has_images(rget(vm, d, NJ_C_LIST, "lsImages", D_IMGARR),
-                          fget(vm, d, NJ_C_LIST, "lsCount", D_INT))) return 0;
-    } else if (isa(vm, d, NJ_C_ALERT)) {
-        if (rget(vm, d, NJ_C_ALERT, F_AL_IMAGE, D_IMAGE) ||
-            rget(vm, d, NJ_C_ALERT, "alIndicator", NJ_C_GAUGE)) return 0;
-    } else if (isa(vm, d, NJ_C_FORM)) {
-        nj_ref items = rget(vm, d, NJ_C_FORM, "fmItems", D_ITEMARR);
-        int count = fget(vm, d, NJ_C_FORM, "fmCount", D_INT);
-        for (int i = 0; i < count; ++i) {
-            nj_ref it = nj_array_get_ref(items, i);
-            if (isa(vm, it, NJ_C_CHOICEGROUP)) {
-                if (ui_has_images(rget(vm, it, NJ_C_CHOICEGROUP, "cgImages", D_IMGARR),
-                                  fget(vm, it, NJ_C_CHOICEGROUP, "cgCount", D_INT))) return 0;
-            } else if (isa(vm, it, NJ_C_IMAGEITEM)) {
-                nj_ref img = rget(vm, it, NJ_C_IMAGEITEM, "iiImage", D_IMAGE);
-                if (img && fget(vm, img, NJ_C_IMAGE, F_IMG_MUT, D_BOOL)) return 0;
-            } else if (!isa(vm, it, NJ_C_TEXTFIELD) && !isa(vm, it, NJ_C_STRINGITEM)) return 0;
-        }
-    } else if (!isa(vm, d, NJ_C_TEXTBOX)) return 0;
+    if (isa(vm, d, NJ_C_LIST) || isa(vm, d, NJ_C_ALERT) || isa(vm, d, NJ_C_TEXTBOX))
+        return rt->screen_id;
+    if (!isa(vm, d, NJ_C_FORM)) return 0;
+    nj_ref items = rget(vm, d, NJ_C_FORM, "fmItems", D_ITEMARR);
+    int count = fget(vm, d, NJ_C_FORM, "fmCount", D_INT);
+    for (int i = 0; i < count; ++i) {
+        nj_ref it = nj_array_get_ref(items, i);
+        if (!isa(vm, it, NJ_C_CHOICEGROUP) && !isa(vm, it, NJ_C_TEXTFIELD) &&
+            !isa(vm, it, NJ_C_STRINGITEM) && !isa(vm, it, NJ_C_IMAGEITEM) &&
+            !isa(vm, it, NJ_C_GAUGE) && !isa(vm, it, NJ_C_DATEFIELD) &&
+            !isa(vm, it, NJ_C_SPACER)) return 0;
+    }
     return rt->screen_id;
 }
 
@@ -104,16 +89,39 @@ static void ui_command(JNIEnv *env, jobject self, jmethodID method, nj_vm *vm,
     (*env)->DeleteLocalRef(env, full);
 }
 
-static void ui_options(JNIEnv *env, jobject self, jmethodID method, nj_vm *vm, nj_ref obj, int list) {
+// The image offset is stable until GC. Mutable pixels may change in place.
+static void ui_image(JNIEnv *env, jobject self, jmethodID method, nj_vm *vm, nj_ref img) {
+    nj_image view;
+    if (!img || !nj_midp_image_view(vm, img, &view)) return;
+    int size = view.width * view.height;
+    jlong key = ((jlong)vm->heap.gc_count << 32) | ui_id(vm, img);
+    jlong version = fget(vm, img, NJ_C_IMAGE, F_IMG_MUT, D_BOOL)
+            ? (jlong)crc32(0, (const Bytef *)view.pixels, size * sizeof(jint)) : 0;
+    if ((*env)->CallBooleanMethod(env, self, method, key, version, 0, NULL) ||
+        (*env)->ExceptionCheck(env)) return;
+    jintArray pixels = (*env)->NewIntArray(env, size);
+    if (!pixels) return;
+    (*env)->SetIntArrayRegion(env, pixels, 0, size, (const jint *)view.pixels);
+    (*env)->CallBooleanMethod(env, self, method, key, version, view.width, pixels);
+    (*env)->DeleteLocalRef(env, pixels);
+}
+
+static void ui_options(JNIEnv *env, jobject self, jmethodID method, jmethodID image,
+                       nj_vm *vm, nj_ref obj, int list) {
     nj_ref rows = list ? rget(vm, obj, NJ_C_LIST, "lsStrings", D_STRARR)
                        : rget(vm, obj, NJ_C_CHOICEGROUP, "cgStrings", D_STRARR);
     int count = list ? fget(vm, obj, NJ_C_LIST, "lsCount", D_INT)
                      : fget(vm, obj, NJ_C_CHOICEGROUP, "cgCount", D_INT);
+    nj_ref images = list ? rget(vm, obj, NJ_C_LIST, "lsImages", D_IMGARR)
+                         : rget(vm, obj, NJ_C_CHOICEGROUP, "cgImages", D_IMGARR);
+    int multi = list && ui_multiple(vm, obj);
     int selected = list ? fget(vm, obj, NJ_C_LIST, "lsIndex", D_INT) : -1;
     nj_ref flags = list ? NULL : rget(vm, obj, NJ_C_CHOICEGROUP, "cgSelected", "[Z");
     for (int i = 0; i < count; ++i) {
+        if (images) ui_image(env, self, image, vm, nj_array_get_ref(images, i));
+        if ((*env)->ExceptionCheck(env)) return;
         jstring label = ui_string(env, nj_array_get_ref(rows, i));
-        (*env)->CallVoidMethod(env, self, method, label, flags ? flags->u.bytes[i] : i == selected);
+        (*env)->CallVoidMethod(env, self, method, label, multi ? ui_checked(vm, obj, i) : flags ? flags->u.bytes[i] : i == selected);
         (*env)->DeleteLocalRef(env, label);
         if ((*env)->ExceptionCheck(env)) return;
     }
@@ -139,36 +147,44 @@ Java_javax_microedition_shell_VmLcdUi_read(JNIEnv *env, jobject self, jlong hand
     (*env)->CallVoidMethod(env, self, screen, (*env)->NewStringUTF(env, name),
             ui_string(env, title), ui_string(env, tick),
             list ? fget(vm, d, NJ_C_LIST, "lsType", D_INT) : 0, ui_string(env, text),
-            alert ? fget(vm, d, NJ_C_ALERT, F_AL_TIMEOUT, D_INT) : 0,
+            alert ? fget(vm, d, NJ_C_ALERT, F_AL_TIMEOUT, D_INT) : -2,
             box ? fget(vm, d, NJ_C_TEXTBOX, "tbConstraints", D_INT) : 0,
             box ? fget(vm, d, NJ_C_TEXTBOX, "tbMax", D_INT) : 0);
     if ((*env)->ExceptionCheck(env)) return;
+    jmethodID image = (*env)->GetMethodID(env, cls, "image", "(JJI[I)Z");
     if (list) {
-        ui_options(env, self, option, vm, d, 1);
+        ui_options(env, self, option, image, vm, d, 1);
         if ((*env)->ExceptionCheck(env)) return;
-    } else if (isa(vm, d, NJ_C_FORM)) {
+    } else if (!box) {
         jmethodID item = (*env)->GetMethodID(env, cls, "item",
-                "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;IIII)V");
-        jmethodID image = (*env)->GetMethodID(env, cls, "image", "(JI[I)Z");
-        nj_ref items = rget(vm, d, NJ_C_FORM, "fmItems", D_ITEMARR);
-        int count = fget(vm, d, NJ_C_FORM, "fmCount", D_INT);
+                "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;IIIIIIZJIII)V");
+        nj_ref indicator = alert ? rget(vm, d, NJ_C_ALERT, "alIndicator", NJ_C_GAUGE) : NULL;
+        nj_ref items = alert ? NULL : rget(vm, d, NJ_C_FORM, "fmItems", D_ITEMARR);
+        int count = alert ? !!indicator : fget(vm, d, NJ_C_FORM, "fmCount", D_INT);
         for (int i = 0; i < count; ++i) {
             if ((*env)->PushLocalFrame(env, 8) < 0) return;
-            nj_ref it = nj_array_get_ref(items, i);
+            nj_ref it = alert ? indicator : nj_array_get_ref(items, i);
             jlong id = ui_id(vm, it);
             nj_ref label = rget(vm, it, NJ_C_ITEM, "itLabel", D_STR);
             nj_ref value = NULL;
             int mode = 0, constraints = 0, max = 0, choice = 0;
+            int level = 0, limit = 0, interactive = 0, date_mode = 0, width = 0, height = 0;
+            jlong date = 0;
             nj_ref primary = rget(vm, it, NJ_C_ITEM, "itDefaultCmd", D_CMD);
             ui_command(env, self, command, vm, id, primary, 1);
             if ((*env)->ExceptionCheck(env)) return;
+            int commands = cmd_count(vm, it);
+            for (int k = 0; k < commands; ++k) {
+                nj_ref extra = cmd_at(vm, it, k);
+                if (extra != primary) ui_command(env, self, command, vm, id, extra, 0);
+                if ((*env)->ExceptionCheck(env)) return;
+            }
             if (isa(vm, it, NJ_C_CHOICEGROUP)) {
                 name = "ChoiceGroup";
                 choice = fget(vm, it, NJ_C_CHOICEGROUP, "cgType", D_INT);
-                ui_options(env, self, option, vm, it, 0);
+                ui_options(env, self, option, image, vm, it, 0);
             } else if (isa(vm, it, NJ_C_TEXTFIELD)) {
                 name = "TextField";
-                if (!label) label = rget(vm, it, NJ_C_TEXTFIELD, "tfLabel", D_STR);
                 value = rget(vm, it, NJ_C_TEXTFIELD, "tfText", D_STR);
                 constraints = fget(vm, it, NJ_C_TEXTFIELD, "tfConstraints", D_INT);
                 max = fget(vm, it, NJ_C_TEXTFIELD, "tfMax", D_INT);
@@ -176,34 +192,36 @@ Java_javax_microedition_shell_VmLcdUi_read(JNIEnv *env, jobject self, jlong hand
                 name = "ImageItem";
                 value = rget(vm, it, NJ_C_IMAGEITEM, "iiAlt", D_STR);
                 mode = fget(vm, it, NJ_C_IMAGEITEM, "iiAppearance", D_INT);
-                nj_ref img = rget(vm, it, NJ_C_IMAGEITEM, "iiImage", D_IMAGE);
-                if (img) {
-                    // Immutable image offsets are reusable only until the next collection.
-                    jlong key = ((jlong)vm->heap.gc_count << 32) | ui_id(vm, img);
-                    jboolean cached = (*env)->CallBooleanMethod(env, self, image, key, 0, NULL);
-                    if ((*env)->ExceptionCheck(env)) return;
-                    nj_image view;
-                    if (!cached && nj_midp_image_view(vm, img, &view)) {
-                        int size = view.width * view.height;
-                        jintArray pixels = (*env)->NewIntArray(env, size);
-                        if (!pixels) return;
-                        (*env)->SetIntArrayRegion(env, pixels, 0, size, (const jint *)view.pixels);
-                        (*env)->CallBooleanMethod(env, self, image, key, view.width, pixels);
-                    }
-                }
+                ui_image(env, self, image, vm, rget(vm, it, NJ_C_IMAGEITEM, "iiImage", D_IMAGE));
+            } else if (isa(vm, it, NJ_C_GAUGE)) {
+                name = "Gauge";
+                level = fget(vm, it, NJ_C_GAUGE, "gaValue", D_INT);
+                limit = fget(vm, it, NJ_C_GAUGE, "gaMax", D_INT);
+                interactive = fget(vm, it, NJ_C_GAUGE, "gaInteractive", D_BOOL);
+            } else if (isa(vm, it, NJ_C_DATEFIELD)) {
+                name = "DateField";
+                date = df_millis(vm, it);
+                date_mode = fget(vm, it, NJ_C_DATEFIELD, "dfMode", D_INT);
+            } else if (isa(vm, it, NJ_C_SPACER)) {
+                name = "Spacer";
+                width = fget(vm, it, NJ_C_SPACER, "spW", D_INT);
+                height = fget(vm, it, NJ_C_SPACER, "spH", D_INT);
             } else {
                 name = "StringItem";
                 value = rget(vm, it, NJ_C_STRINGITEM, "siText", D_STR);
                 mode = fget(vm, it, NJ_C_STRINGITEM, "siMode", D_INT);
-                nj_ref extra = rget(vm, it, NJ_C_STRINGITEM, "siCmd", D_CMD);
-                if (extra != primary) ui_command(env, self, command, vm, id, extra, 0);
             }
             if ((*env)->ExceptionCheck(env)) return;
             (*env)->CallVoidMethod(env, self, item, id, (*env)->NewStringUTF(env, name),
-                    ui_string(env, label), ui_string(env, value), mode, constraints, max, choice);
+                    ui_string(env, label), ui_string(env, value), mode, constraints, max, choice,
+                    level, limit, interactive, date, date_mode, width, height);
             (*env)->PopLocalFrame(env, NULL);
             if ((*env)->ExceptionCheck(env)) return;
         }
+    }
+    if (alert) {
+        ui_image(env, self, image, vm, rget(vm, d, NJ_C_ALERT, F_AL_IMAGE, D_IMAGE));
+        if ((*env)->ExceptionCheck(env)) return;
     }
     int n = cmd_count(vm, d);
     if (alert && !n)
@@ -223,13 +241,26 @@ static void ui_replace_text(JNIEnv *env, nj_vm *vm, jstring text) {
 }
 
 static void ui_form_action(JNIEnv *env, nj_vm *vm, nj_ref d, jlong owner, jlong command,
-                           int index, int selected, jstring text) {
+                           int index, int selected, jstring text, int edit, jlong value) {
     nj_ref items = rget(vm, d, NJ_C_FORM, "fmItems", D_ITEMARR);
     int count = fget(vm, d, NJ_C_FORM, "fmCount", D_INT);
     for (int i = 0; i < count; ++i) {
         nj_ref it = nj_array_get_ref(items, i);
         if (ui_id(vm, it) != owner) continue;
-        if (text) {
+        if (edit == 2 || edit == 3) {
+            if (edit == 2) {
+                if (!isa(vm, it, NJ_C_GAUGE) || !fget(vm, it, NJ_C_GAUGE, "gaInteractive", D_BOOL)) return;
+                int max = fget(vm, it, NJ_C_GAUGE, "gaMax", D_INT);
+                int level = value < 0 ? 0 : value > max ? max : (int)value;
+                if (level == fget(vm, it, NJ_C_GAUGE, "gaValue", D_INT)) return;
+                fput(vm, it, NJ_C_GAUGE, "gaValue", D_INT, level);
+            } else {
+                if (!isa(vm, it, NJ_C_DATEFIELD) || value == df_millis(vm, it)) return;
+                df_set_millis(vm, it, value);
+            }
+            fput(vm, d, NJ_C_FORM, "fmIndex", D_INT, i);
+            item_state_changed(vm, it);
+        } else if (text) {
             if (!isa(vm, it, NJ_C_TEXTFIELD)) return;
             fput(vm, d, NJ_C_FORM, "fmIndex", D_INT, i);
             ui_replace_text(env, vm, text);
@@ -243,8 +274,13 @@ static void ui_form_action(JNIEnv *env, nj_vm *vm, nj_ref d, jlong owner, jlong 
             if (cg_set_selected(vm, it, index, selected) == NJ_OK) item_state_changed(vm, it);
         } else {
             nj_ref c = rget(vm, it, NJ_C_ITEM, "itDefaultCmd", D_CMD);
-            if (command && (!c || ui_id(vm, c) != command) && isa(vm, it, NJ_C_STRINGITEM))
-                c = rget(vm, it, NJ_C_STRINGITEM, "siCmd", D_CMD);
+            if (command && (!c || ui_id(vm, c) != command)) {
+                int n = cmd_count(vm, it);
+                for (int k = 0; k < n; ++k) {
+                    c = cmd_at(vm, it, k);
+                    if (c && ui_id(vm, c) == command) break;
+                }
+            }
             if (c && (!command || ui_id(vm, c) == command)) item_command_dispatch(vm, it, c);
         }
         return;
@@ -254,26 +290,27 @@ static void ui_form_action(JNIEnv *env, nj_vm *vm, nj_ref d, jlong owner, jlong 
 JNIEXPORT void JNICALL
 Java_javax_microedition_shell_VmLcdUi_dispatch(JNIEnv *env, jclass cls, jlong handle, jlong id,
                                               jlong target, jint index, jboolean selected,
-                                              jstring text, jboolean item_default) {
+                                              jstring text, jint edit, jlong value) {
     if (!id || id != ui_current((Runtime *)handle)) return;
     nj_vm *vm = ((Runtime *)handle)->vm;
     nj_ref d = nj_midp_current(vm);
     nj_vm_set_halt_after_ms(vm, 2000);
     vm->in_callback++;
-    int item_command = index < 0 && !text && !item_default && (target >> 32);
-    if (isa(vm, d, NJ_C_FORM) && (index >= 0 || text || item_default || item_command)) {
+    int item_command = index < 0 && !text && !edit && (target >> 32);
+    if (isa(vm, d, NJ_C_FORM) && (index >= 0 || text || edit || item_command)) {
         ui_form_action(env, vm, d, item_command ? target >> 32 : target,
-                       item_command ? (nj_u4)target : 0, index, selected, text);
+                       item_command ? (nj_u4)target : 0, index, selected, text, edit, value);
     } else if (text) {
         if (target == id && isa(vm, d, NJ_C_TEXTBOX)) ui_replace_text(env, vm, text);
     } else if (index >= 0) {
-        if (selected && target == id && isa(vm, d, NJ_C_LIST) &&
+        if (target == id && isa(vm, d, NJ_C_LIST) &&
             index < fget(vm, d, NJ_C_LIST, "lsCount", D_INT)) {
+            if (ui_multiple(vm, d)) ui_check(vm, d, index, selected);
             fput(vm, d, NJ_C_LIST, "lsIndex", D_INT, index);
             if (fget(vm, d, NJ_C_LIST, "lsType", D_INT) == NJ_CHOICE_IMPLICIT)
                 screen_activate(vm, d);
         }
-    } else if (!item_default) {
+    } else if (!edit) {
         int n = cmd_count(vm, d);
         int alert = isa(vm, d, NJ_C_ALERT);
         if (!n && alert) {

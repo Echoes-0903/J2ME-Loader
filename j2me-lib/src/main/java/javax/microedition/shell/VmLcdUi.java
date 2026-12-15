@@ -15,7 +15,14 @@ final class VmLcdUi {
 	private final ArrayList<LcdUiState.Option> options = new ArrayList<>();
 	private final ArrayList<LcdUiState.Item> items = new ArrayList<>();
 	private final LongSparseArray<Bitmap> images = new LongSparseArray<>();
+	private final LongSparseArray<Long> imageVersions = new LongSparseArray<>();
 	private Bitmap itemImage;
+
+	private void clearImages() {
+		images.clear();
+		imageVersions.clear();
+	}
+
 	private String title, ticker, text, screenClass;
 	private int choiceType, timeout, constraints, maxSize;
 	private long dismissCommand;
@@ -34,7 +41,7 @@ final class VmLcdUi {
 		long id = current(handle);
 		if (id == 0) {
 			if (state != null) {
-				images.clear();
+				clearImages();
 				state = null;
 				session.publishVmUi(null);
 			}
@@ -46,7 +53,7 @@ final class VmLcdUi {
 		commands.clear();
 		options.clear();
 		dismissCommand = 0;
-		if (state == null || id != state.getScreenId()) images.clear();
+		if (state == null || id != state.getScreenId()) clearImages();
 		items.clear();
 		read(handle);
 		LcdUiState.ScreenType type;
@@ -56,10 +63,13 @@ final class VmLcdUi {
 			case "List": type = LcdUiState.ScreenType.LIST; break;
 			default: type = LcdUiState.ScreenType.ALERT;
 		}
+		LcdUiState.Item indicator = type == LcdUiState.ScreenType.ALERT && !items.isEmpty()
+				? items.remove(0) : null;
 		LcdUiState draft = new LcdUiState(id, revision + 1, type,
 				"javax.microedition.lcdui." + screenClass, title, ticker, commands, items,
-				options, choiceType, text, constraints, maxSize, null, timeout, null,
+				options, choiceType, text, constraints, maxSize, itemImage, timeout, indicator,
 				type == LcdUiState.ScreenType.ALERT && dismissCommand != 0, "");
+		itemImage = null;
 		LcdUiState next = LcdUiBridge.withFingerprint(draft);
 		if (state != null && next.contentFingerprint().equals(state.contentFingerprint())) return;
 		revision++;
@@ -73,7 +83,8 @@ final class VmLcdUi {
 		long target = action.getTargetId();
 		int index = -1;
 		String input = null;
-		boolean itemDefault = false;
+		int edit = 0;
+		long value = 0;
 		switch (action.getType()) {
 			case SELECT:
 				index = action.getIndex();
@@ -84,7 +95,15 @@ final class VmLcdUi {
 				if (input == null) return;
 				break;
 			case ITEM_DEFAULT:
-				itemDefault = true;
+				edit = 1;
+				break;
+			case SET_GAUGE:
+				edit = 2;
+				value = action.getIntValue();
+				break;
+			case SET_DATE:
+				edit = 3;
+				value = action.getLongValue();
 				break;
 			case COMMAND:
 				break;
@@ -95,7 +114,7 @@ final class VmLcdUi {
 			default:
 				return;
 		}
-		dispatch(handle, id, target, index, action.isSelected(), input, itemDefault);
+		dispatch(handle, id, target, index, action.isSelected(), input, edit, value);
 		refresh(handle, true);
 	}
 
@@ -111,30 +130,36 @@ final class VmLcdUi {
 		this.timeout = timeout;
 	}
 
-	private boolean image(long key, int width, int[] pixels) {
+	private boolean image(long key, long version, int width, int[] pixels) {
 		if (pixels == null) {
 			itemImage = images.get(key);
+			if (itemImage != null && imageVersions.get(key) != version) itemImage = null;
 		} else {
 			itemImage = Bitmap.createBitmap(pixels, width, pixels.length / width, Bitmap.Config.ARGB_8888);
-			if (images.size() > 0 && (images.keyAt(0) >>> 32) != (key >>> 32)) images.clear();
+			if (images.size() > 0 && (images.keyAt(0) >>> 32) != (key >>> 32)) clearImages();
 			images.put(key, itemImage);
+			imageVersions.put(key, version);
 		}
 		return itemImage != null;
 	}
 
 	// Native emits an item's options and commands first. Item copies both lists.
 	private void item(long id, String name, String label, String text, int appearance,
-			int constraints, int maxSize, int choiceType) {
+			int constraints, int maxSize, int choiceType, int value, int maxValue,
+			boolean interactive, long dateMillis, int dateMode, int width, int height) {
 		LcdUiState.ItemType type;
 		switch (name) {
 			case "ChoiceGroup": type = LcdUiState.ItemType.CHOICE; break;
+			case "Gauge": type = LcdUiState.ItemType.GAUGE; break;
+			case "DateField": type = LcdUiState.ItemType.DATE; break;
+			case "Spacer": type = LcdUiState.ItemType.SPACER; break;
 			case "ImageItem": type = LcdUiState.ItemType.IMAGE; break;
 			case "TextField": type = LcdUiState.ItemType.TEXT_FIELD; break;
 			default: type = LcdUiState.ItemType.STRING;
 		}
 		items.add(new LcdUiState.Item(id, type, "javax.microedition.lcdui." + name,
 				label, text, itemImage, options, commands, appearance, constraints, maxSize,
-				choiceType, 0, 0, false, 0, 0, 0, 0));
+				choiceType, value, maxValue, interactive, dateMillis, dateMode, width, height));
 		itemImage = null;
 		options.clear();
 		commands.clear();
@@ -142,7 +167,8 @@ final class VmLcdUi {
 	}
 
 	private void option(String label, boolean selected) {
-		options.add(new LcdUiState.Option(label, null, selected));
+		options.add(new LcdUiState.Option(label, itemImage, selected));
+		itemImage = null;
 	}
 
 	private void command(long id, String label, String full, int type, int priority, boolean primary) {
@@ -153,5 +179,5 @@ final class VmLcdUi {
 	private static native long current(long handle);
 	private native void read(long handle);
 	private static native void dispatch(long handle, long screenId, long target, int index,
-			boolean selected, String text, boolean itemDefault);
+			boolean selected, String text, int edit, long value);
 }

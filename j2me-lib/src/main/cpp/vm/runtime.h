@@ -3,6 +3,15 @@
 #include <jni.h>
 #include <nj2me/nj_app.h>
 
+// Retain one more receiver at polymorphic call sites. This cache is local
+// to a running VM and holds class/method metadata only, never guest objects.
+typedef struct {
+    nj_class *caller;
+    nj_u4 index;
+    nj_class *receiver;
+    nj_method *target;
+} VirtualTarget;
+
 typedef struct {
     nj_port port;
     nj_vm *vm;
@@ -16,9 +25,14 @@ typedef struct {
     int frozen;
     int guest_paused;
     int jit_failed;
+    VirtualTarget virtual_targets[64];
     nj_class *reference_class;
     int marked_reference;
 } Runtime;
+
+static inline VirtualTarget *virtual_slot(Runtime *rt, nj_u4 class_id, nj_u4 index) {
+    return &rt->virtual_targets[(class_id * 31u + index) & 63u];
+}
 
 void android_media_init(Runtime *runtime);
 int android_media_sync(nj_vm *vm);

@@ -31,6 +31,9 @@ adapt_builtin(core/nj_lib_system
 
 # IMPLICIT lists may override SELECT_COMMAND via setSelectCommand.
 adapt_builtin(midp/nj_lib_lcdui
+    # Use the Item field for constructors, setLabel, and both renderers.
+    [=[NJ_C_GAUGE, "gaLabel", D_STR]=] [=[NJ_C_ITEM, "itLabel", D_STR]=]
+    [=[NJ_C_TEXTFIELD, "tfLabel", D_STR]=] [=[NJ_C_ITEM, "itLabel", D_STR]=]
     [=[nj_ref sel = rgets(vm, NJ_C_LIST, "SELECT_COMMAND", D_CMD);]=]
     [=[nj_ref sel = rget(vm, d, NJ_C_LIST, "lsSelect", D_CMD);]=]
 
@@ -60,7 +63,28 @@ adapt_builtin(midp/nj_lib_lcdui
 
     # Hit testing must use the same scroll offset, fonts and ticker as list_render.
     "static void list_render(nj_vm *vm, nj_gfx *g, nj_ref list, ui_frame *uf)"
-    [=[static int list_scroll(int count, int selected, int rows)
+    [=[// List wraps each row in a private StringItem. A MULTIPLE selection
+// belongs to that row, independent of the scrolling/key cursor.
+static int ui_multiple(nj_vm *vm, nj_ref list) {
+    return fget(vm, list, NJ_C_LIST, "lsType", D_INT) == NJ_CHOICE_MULTIPLE;
+}
+
+static nj_ref ui_row(nj_vm *vm, nj_ref list, int index) {
+    nj_ref rows = rget(vm, list, NJ_C_FORM, "fmItems", D_ITEMARR);
+    return rows && (nj_u4)index < rows->length ? nj_array_get_ref(rows, index) : NULL;
+}
+
+static int ui_checked(nj_vm *vm, nj_ref list, int index) {
+    nj_ref row = ui_row(vm, list, index);
+    return row && fget(vm, row, NJ_C_STRINGITEM, "siSelected", D_BOOL);
+}
+
+static void ui_check(nj_vm *vm, nj_ref list, int index, int on) {
+    nj_ref row = ui_row(vm, list, index);
+    if (row) fput(vm, row, NJ_C_STRINGITEM, "siSelected", D_BOOL, !!on);
+}
+
+static int list_scroll(int count, int selected, int rows)
 {
     int first = selected - rows / 2;
     if (first > count - rows) first = count - rows;
@@ -77,6 +101,116 @@ static void list_render(nj_vm *vm, nj_gfx *g, nj_ref list, ui_frame *uf)]=]
     if (uf->scroll > maxscroll) { uf->scroll = maxscroll; }
     if (uf->scroll < 0) { uf->scroll = 0; }]=]
     [=[    uf->scroll = list_scroll(n, sel, maxrows);]=]
+    # Reuse the Displayable command vector for Item commands as well.
+    [=[    FLD("itCmdType",     D_INT,   0),]=]
+    [=[    FLD("itCmdType",     D_INT,   0),
+    FLD("itCommands", D_VECTOR, 0),]=]
+    "    return rget(vm, displayable, NJ_C_DISPLAYABLE, F_D_COMMANDS, D_VECTOR);"
+    [=[    if (isa(vm, displayable, NJ_C_ITEM))
+        return rget(vm, displayable, NJ_C_ITEM, "itCommands", D_VECTOR);
+    return rget(vm, displayable, NJ_C_DISPLAYABLE, F_D_COMMANDS, D_VECTOR);]=]
+    "    rput(vm, displayable, NJ_C_DISPLAYABLE, F_D_COMMANDS, D_VECTOR, v);"
+    [=[    if (isa(vm, displayable, NJ_C_ITEM))
+        rput(vm, displayable, NJ_C_ITEM, "itCommands", D_VECTOR, v);
+    else rput(vm, displayable, NJ_C_DISPLAYABLE, F_D_COMMANDS, D_VECTOR, v);]=]
+    [=[    fput(vm, self, NJ_C_ITEM, "itCmdType", D_INT, t);
+    return NJ_OK;]=]
+    [=[    fput(vm, self, NJ_C_ITEM, "itCmdType", D_INT, t);
+    int count = cmd_count(vm, self);
+    for (int i = 0; i < count; ++i)
+        if (cmd_at(vm, self, i) == c) return NJ_OK;
+    return d_addCommand(vm, th, args, ret);]=]
+    [=[    rput(vm, self, NJ_C_ITEM, "itDefaultCmd", D_CMD, c);
+    return NJ_OK;]=]
+    [=[    rput(vm, self, NJ_C_ITEM, "itDefaultCmd", D_CMD, c);
+    return c ? item_addCommand(vm, th, args, ret) : NJ_OK;]=]
+    [=[NJFN(item_removeCommand)
+{
+    NJ_UNUSED(args);
+    return NJ_OK;]=]
+    [=[NJFN(item_removeCommand)
+{
+    nj_ref it = NJ_THIS(args);
+    if (NJ_ARG_REF(args, 0) == rget(vm, it, NJ_C_ITEM, "itDefaultCmd", D_CMD))
+        rput(vm, it, NJ_C_ITEM, "itDefaultCmd", D_CMD, NULL);
+    return d_removeCommand(vm, th, args, ret);]=]
+    [=[    rput(vm, self, NJ_C_STRINGITEM, "siCmd", D_CMD, c);
+    return NJ_OK;]=]
+    [=[    rput(vm, self, NJ_C_STRINGITEM, "siCmd", D_CMD, c);
+    return item_addCommand(vm, th, args, ret);]=]
+    [=[        rput(vm, self, NJ_C_STRINGITEM, "siCmd", D_CMD, NULL);
+    }
+    return NJ_OK;]=]
+    [=[        rput(vm, self, NJ_C_STRINGITEM, "siCmd", D_CMD, NULL);
+    }
+    return item_removeCommand(vm, th, args, ret);]=]
+    [=[    fput(vm, self, NJ_C_DATEFIELD, "dfInputMode", D_INT, t);]=]
+    [=[    if (t < 1 || t > 3) return nj_throw(vm, "java/lang/IllegalArgumentException", "invalid date mode");
+    fput(vm, self, NJ_C_DATEFIELD, "dfMode", D_INT, t);]=]
+    [=[    ret->i = fget(vm, NJ_THIS(args), NJ_C_DATEFIELD, "dfInputMode", D_INT);]=]
+    [=[    ret->i = fget(vm, NJ_THIS(args), NJ_C_DATEFIELD, "dfMode", D_INT);]=]
+    [=[    FLD("siText", D_STR, 0),]=]
+    [=[    FLD("siText", D_STR, 0),
+    FLD("siSelected", D_BOOL, 0),]=]
+    [=[    ret->i = fget(vm, NJ_THIS(args), NJ_C_LIST, "lsIndex", D_INT);]=]
+    [=[    ret->i = ui_multiple(vm, NJ_THIS(args)) ||
+        !fget(vm, NJ_THIS(args), NJ_C_LIST, "lsCount", D_INT) ? -1 :
+        fget(vm, NJ_THIS(args), NJ_C_LIST, "lsIndex", D_INT);]=]
+    [=[    fput(vm, self, NJ_C_LIST, "lsIndex", D_INT, at);]=]
+    [=[    if (ui_multiple(vm, self)) ui_check(vm, self, at, 1);
+    else fput(vm, self, NJ_C_LIST, "lsIndex", D_INT, at);]=]
+    [=[    if (!on) {
+        return NJ_OK;
+    }
+    if (at < 0 || at >= fget(vm, self, NJ_C_LIST, "lsCount", D_INT)) {]=]
+    [=[    if (!on && at >= 0 && at < fget(vm, self, NJ_C_LIST, "lsCount", D_INT)) {
+        if (ui_multiple(vm, self)) ui_check(vm, self, at, 0);
+        return NJ_OK;
+    }
+    if (at < 0 || at >= fget(vm, self, NJ_C_LIST, "lsCount", D_INT)) {]=]
+    [=[    /* List items carry no per-element flag of their own; the cursor is the
+     * selection (MIDP keeps this consistent for all three list types). */
+    ret->i = (at == fget(vm, self, NJ_C_LIST, "lsIndex", D_INT)) ? 1 : 0;]=]
+    [=[    ret->i = ui_multiple(vm, self) ? ui_checked(vm, self, at) :
+             at == fget(vm, self, NJ_C_LIST, "lsIndex", D_INT);]=]
+    [=[    for (i = 0; i < n && (nj_u4)i < flags->length; i++) {
+        if (flags->u.bytes[i]) {
+            fput(vm, self, NJ_C_LIST, "lsIndex", D_INT, i);]=]
+    [=[    if (flags->length < (nj_u4)n)
+        return nj_throw(vm, "java/lang/IllegalArgumentException", "short flag array");
+    if (ui_multiple(vm, self)) {
+        for (i = 0; i < n; ++i) ui_check(vm, self, i, flags->u.bytes[i]);
+        return NJ_OK;
+    }
+    if (n > 0) fput(vm, self, NJ_C_LIST, "lsIndex", D_INT, 0);
+    for (i = 0; i < n; ++i) {
+        if (flags->u.bytes[i]) {
+            fput(vm, self, NJ_C_LIST, "lsIndex", D_INT, i);]=]
+    [=[    for (i = 0; i < n && (nj_u4)i < flags->length; i++) {
+        int on = (i == fget(vm, self, NJ_C_LIST, "lsIndex", D_INT)) ? 1 : 0;]=]
+    [=[    if (flags->length < (nj_u4)n)
+        return nj_throw(vm, "java/lang/IllegalArgumentException", "short flag array");
+    if (flags->length > (nj_u4)n) memset(flags->u.bytes + n, 0, flags->length - n);
+    for (i = 0; i < n; ++i) {
+        int on = ui_multiple(vm, self) ? ui_checked(vm, self, i) :
+                 i == fget(vm, self, NJ_C_LIST, "lsIndex", D_INT);]=]
+    "        /* For an IMPLICIT List the select action is the List's own command. */"
+    [=[        if (ui_multiple(vm, d)) {
+            int i = fget(vm, d, NJ_C_LIST, "lsIndex", D_INT);
+            ui_check(vm, d, i, !ui_checked(vm, d, i));
+            nj_midp_repaint(vm);
+            return 1;
+        }
+        /* For an IMPLICIT List the select action is the List's own command. */]=]
+    "        ui_row_text(vm, g, uf->font, s, tx, sy + 1,"
+    [=[        if (ui_multiple(vm, list)) {
+            if (ui_checked(vm, list, i)) {
+                nj_gfx_set_color(g, UI_DIM);
+                nj_gfx_fill_rect(g, tx, sy + row / 2 - 3, 6, 6);
+            }
+            tx += 10;
+        }
+        ui_row_text(vm, g, uf->font, s, tx, sy + 1,]=]
     "static int nj_midp_pointer_inner(nj_vm *vm, int x, int y, int kind);"
     [=[#include "android_lcdui.h"
 static int nj_midp_pointer_inner(nj_vm *vm, int x, int y, int kind);]=]
@@ -369,6 +503,22 @@ static void nj_gc_mark_object(nj_vm *vm, nj_object *o);]=]
     if (runtime->marked_reference) nj_gc_clear_weak(vm);]=])
 
 adapt_builtin(core/nj_interp
+    [=[#include "nj_internal.h"]=]
+    [=[#include "nj_internal.h"
+#include "runtime.h"]=]
+    # Keep the existing monomorphic hit path. Exchange the two receiver
+    # entries on a secondary hit, after the normal object validity checks.
+    [=[nj_method *dm = nj_method_lookup(rc, target->name,
+                                                     target->desc);]=]
+    [=[VirtualTarget *alt = virtual_slot(vm->port->ud, e->cls->id, e->cp_index);
+                    nj_method *dm = alt->caller == e->cls && alt->index == e->cp_index &&
+                                    alt->receiver == recv->cls ? alt->target : NULL;
+                    if (!dm) dm = nj_method_lookup(rc, target->name, target->desc);]=]
+    "                    e->recv_cls = recv->cls;
+                    e->ic_target = dm;"
+    [=[                    *alt = (VirtualTarget){e->cls, e->cp_index, e->recv_cls, e->ic_target};
+                    e->recv_cls = recv->cls;
+                    e->ic_target = dm;]=]
     # Fast path for initialized, unsynchronized static Java methods. Keep the normal frame and unwind path.
     "if (op != 0xb8 && e->kind == NJ_LINK_METHOD_STATIC) {"
     [=[if (op == 0xb8 && e->kind == NJ_LINK_METHOD_STATIC && target->code &&
@@ -426,7 +576,7 @@ adapt_builtin(core/nj_jit_arm64
     "    unsigned local;" "    unsigned local;
     unsigned callee_insns;
     int index_mask;
-    int receiver_id;"
+    int receiver_id, alt_receiver_id;"
     "static int a64_decode(nj_vm"
     [=[#include "android_jit.h"
 
@@ -434,7 +584,7 @@ static int a64_decode(nj_vm]=]
     "    b->local = 0u;" "    b->local = 0u;
     b->callee_insns = 0u;
     b->index_mask = -1;
-    b->receiver_id = -1;"
+    b->receiver_id = b->alt_receiver_id = -1;"
     "    case 0x00: return 1;"
     [=[    case 0xb6: case 0xb7:
         return left >= 3 && android_instance(vm, m, ((unsigned)code[1] << 8) | code[2], b);
@@ -463,13 +613,13 @@ static int a64_decode(nj_vm]=]
     "a64_li32(w, A64_T4, (nj_u4)s->n);" "a64_li32(w, A64_T4, s->block.insns);"
     "        ++pending;" "        pending += 1 + s->ins[i].callee_insns;"
 
-    # Load cached locals before the loop label and commit them through the
+    # Load cached locals before any branch target and commit them through the
     # common epilogue on every exit, including faults and budget exhaustion.
     "    int fp = s->fp_used;" "    int fp = s->fp_used;
-    unsigned spills = s->loop ? android_loop_locals(w, s->ins, s->n) : 0;"
+    unsigned spills = s->njumps ? android_block_locals(w, s->ins, s->label, s->n, s->loop) : 0;"
     "    if (fp) reserve += 8u;" "    if (fp || spills) reserve += 4u + 4u * (fp + spills);"
     "    if (fp) a64_fp_save(w);" "    if (fp) a64_fp_save(w);
-    if (s->loop) android_transfer_locals(w, 0);"
+    if (s->njumps) android_transfer_locals(w, 0);"
     [=[        if (fp)
             a64_branch(w, A64_FIX_EPILOGUE, 0u);]=]
     [=[        if (fp || spills)

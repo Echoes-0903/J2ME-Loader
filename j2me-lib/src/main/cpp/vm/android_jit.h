@@ -2,16 +2,23 @@
 
 #include <stddef.h>
 #include <string.h>
+#include "runtime.h"
 
 // W7, W8, W14 and W15 are caller-saved and unused by the leaf block emitter.
-// Use a single mapping for every path through a loop, including its back edge.
-static unsigned android_loop_locals(a64_writer *w, const a64_bytecode *ins, unsigned n) {
+// A single mapping across both arms of a branch avoids moves at joins.
+// Outside loops, require use in multiple blocks to offset the entry/exit cost.
+static unsigned android_block_locals(a64_writer *w, const a64_bytecode *ins,
+                                     const nj_u1 *labels, unsigned n, int loop) {
     static const unsigned regs[] = {7, 8, 14, 15};
+    unsigned seen = 0, prior = 0, crossing = 0;
     unsigned uses[32] = {0}, excluded = 0, modified = 0, spills = 0;
     for (unsigned i = 0; i < n; ++i) {
+        if (i && (labels[i] || ins[i - 1].branch)) prior = seen;
         unsigned op = ins[i].op, slot = ins[i].local;
         if (slot >= 32) continue;
         if (op == 0x15 || op == 0x36 || op == 0x84) {
+            seen |= 1u << slot;
+            crossing |= prior & (1u << slot);
             uses[slot] += op == 0x84 ? 2 : 1;
             if (op != 0x15) modified |= 1u << slot;
         } else if ((op >= 0x16 && op <= 0x19) || (op >= 0x37 && op <= 0x3a)) {
@@ -19,10 +26,11 @@ static unsigned android_loop_locals(a64_writer *w, const a64_bytecode *ins, unsi
             if (ins[i].need == 2 || ins[i].change == 2) excluded |= 2u << slot;
         }
     }
+    if (!loop) excluded |= ~crossing;
     for (unsigned r = 0; r < sizeof(regs) / sizeof(regs[0]); ++r) {
         unsigned best = 32;
         for (unsigned k = 0; k < 32; ++k)
-            if (uses[k] >= 2 && !(excluded & (1u << k)) &&
+            if (uses[k] >= (loop ? 2u : 3u) && !(excluded & (1u << k)) &&
                 (best == 32 || uses[k] > uses[best])) best = k;
         if (best == 32) break;
         w->local_reg[best] = regs[r];
@@ -70,7 +78,7 @@ static int android_emit_local(a64_writer *w, const a64_bytecode *b, int top) {
 static int a64_decode(nj_vm *vm, const nj_method *m, nj_u4 pc, a64_bytecode *b);
 
 // Replace trivial accessors with the existing getfield/putfield emitter.
-// For invokevirtual the observed target is valid only for that receiver class.
+// A second observed class can share the fast path only for the identical method.
 static int android_instance(nj_vm *vm, const nj_method *caller, unsigned index, a64_bytecode *b) {
     const nj_cpentry *entry = nj_jit_cp_peek(vm, caller->owner, index);
     if (!entry || entry->kind != NJ_LINK_METHOD_INST) return 0;
@@ -95,6 +103,12 @@ static int android_instance(nj_vm *vm, const nj_method *caller, unsigned index, 
     } else if (c[4] != (ref ? 0xb0 : fp ? 0xae : 0xac) || m->arg_slots != 0 ||
                m->ret_ptype != f->ptype) return 0;
     b->receiver_id = direct ? -1 : (int)entry->recv_cls->id;
+    if (!direct) {
+        const VirtualTarget *alt = virtual_slot(vm->port->ud, entry->cls->id, entry->cp_index);
+        if (alt->caller == entry->cls && alt->index == entry->cp_index && alt->target == m &&
+            alt->receiver && alt->receiver->id <= 4095)
+            b->alt_receiver_id = (int)alt->receiver->id;
+    }
     b->callee_insns = put ? 4 : 3;
     return 1;
 }
@@ -106,6 +120,11 @@ static void android_guard_receiver(a64_writer *w, const a64_bytecode *b, unsigne
     a64_load(w, A64_T1, A64_T0, offsetof(nj_object, cls), 1);
     a64_guard_null(w, A64_T1, fault);
     a64_mem_sized(w, A64_T1, A64_T1, offsetof(nj_class, id), 1, 1, 0);
+    if (b->alt_receiver_id >= 0) {
+        a64_cmp_imm(w, A64_T1, b->alt_receiver_id);
+        a64_li32(w, A64_T2, b->receiver_id);
+        a64_r3(w, 0x1a800000u, A64_T1, A64_T2, A64_T1); // csel w10,w11,w10,eq
+    }
     a64_guard_eq(w, A64_T1, b->receiver_id, fault);
 }
 
