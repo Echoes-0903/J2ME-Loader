@@ -104,21 +104,44 @@ static nj_u4 android_finish(uintptr_t result, nj_value *locals, nj_u4 budget, An
     __attribute__((musttail)) return run((uintptr_t)sp, locals, budget - n, chain);
 }
 
-// The caller has already published its state and pushed a normal Java frame.
-// On a side exit RELOAD picks up the callee at the published PC and SP. Reserve
-// one tick for invoke (charged by DISPATCH) and one for the selected return.
-__attribute__((always_inline)) int android_try_method(nj_vm *vm, nj_thread *th,
-                                                     nj_value **sp, nj_u4 *quantum) {
+// The caller has published PC and SP. A leaf with just a return exit cannot
+// allocate, unwind or yield. Use its argument slots in place, preserving the
+// same frame and stack overflow checks as nj_frame_push.
+__attribute__((always_inline)) int android_push_java(nj_vm *vm, nj_thread *th,
+        nj_method *m, nj_u2 total, nj_value **sp, nj_u4 *quantum) {
     struct nj_jit *jit = vm->jit;
-    nj_frame *fr = &th->frames[th->nframes - 1];
-    nj_jit_entry *e = jit->whole[jit_method_bucket(fr->m)];
-    if (!e || e->method != fr->m || vm->engine != &jit->base ||
-        jit->mode != NJ_JIT_MODE_EXECUTE || *quantum < 2) return 0;
+    nj_jit_entry *e = jit ? jit->whole[jit_method_bucket(m)] : NULL;
+    nj_value *args = *sp - total;
+    if (!e || e->method != m || vm->engine != &jit->base ||
+        jit->mode != NJ_JIT_MODE_EXECUTE || *quantum < 2
 #if NJ_ENABLE_DEBUG
-    if (vm->trace) return 0;
+        || vm->trace
 #endif
-    nj_u4 budget = *quantum - 2;
-    if (!jit_guard(jit, e, fr, fr->sp, budget)) return 0;
+    ) e = NULL;
+    // Reserve one tick for DISPATCH's invoke and one for the return.
+    nj_u4 budget = *quantum >= 2 ? *quantum - 2 : 0;
+    if (e && e->block.nexits == 1 && m->max_locals == total &&
+        th->nframes < NJ_MAX_FRAMES && *sp + m->max_stack + 4 <= th->stack_end) {
+        nj_frame leaf = {.locals = args, .stack = *sp, .stack_limit = *sp + m->max_stack};
+        if (jit_guard(jit, e, &leaf, *sp, budget)) {
+            AndroidBlock run;
+            memcpy(&run, &e->code, sizeof(run));
+            e->last_use = ++jit->clock;
+            // Oaknut only writes the result on return. No block links here.
+            nj_u4 n = run((uintptr_t)args, args, budget, NULL) >> NJ_JIT_EXIT_SHIFT;
+            JIT_COUNT(jit, executed_blocks, 1);
+            JIT_COUNT(jit, bytecodes, n);
+            *quantum -= n + 1;
+            vm->insns += n + 1;
+            th->top = args;
+            *sp = args + e->block.exits[0].sp_delta;
+            return 1;
+        }
+        e = NULL;
+    }
+    if (nj_frame_push(vm, th, m, args, total) != NJ_OK) return -1;
+    nj_frame *fr = &th->frames[th->nframes - 1];
+    if (!e || !jit_guard(jit, e, fr, fr->sp, budget)) return 0;
     nj_jit_ticket ticket = {e, NULL};
     nj_u4 n = nj_jit_execute(vm, fr, &fr->pc, &fr->sp, budget, &ticket);
     if (!n) return 0;

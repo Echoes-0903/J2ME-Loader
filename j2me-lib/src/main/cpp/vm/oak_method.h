@@ -12,6 +12,7 @@ enum { OAK_MAX_OPS = 65 };
 typedef struct {
     int32_t imm;
     uint8_t op, lhs, rhs, extra, uses, label, target, cost;
+    uint8_t fp, invariant, bounds_checked;
     uint8_t budget_exit; // one-based exit at a loop header
 } OakOp;
 

@@ -611,7 +611,7 @@ adapt_builtin(core/nj_interp
     [=[#include "nj_internal.h"]=]
     [=[#include "nj_internal.h"
 #include "runtime.h"
-int android_try_method(nj_vm *, nj_thread *, nj_value **, nj_u4 *);]=]
+int android_push_java(nj_vm *, nj_thread *, nj_method *, nj_u2, nj_value **, nj_u4 *);]=]
     # Keep the existing monomorphic hit path. Exchange the two receiver
     # entries on a secondary hit, after the normal object validity checks.
     [=[nj_method *dm = nj_method_lookup(rc, target->name,
@@ -639,8 +639,10 @@ int android_try_method(nj_vm *, nj_thread *, nj_value **, nj_u4 *);]=]
     "            st = interp_invoke(vm, th, target, total, &sp, &pushed);"
     [=[            if (target->code && !(target->flags & NJ_ACC_SYNCHRONIZED)) {
             push_java:
-                if (nj_frame_push(vm, th, target, sp - total, total) != NJ_OK) goto do_unwind;
-                if (vm->jit && android_try_method(vm, th, &sp, &quantum)) DISPATCH();
+                switch (android_push_java(vm, th, target, total, &sp, &quantum)) {
+                case -1: goto do_unwind;
+                case 1: DISPATCH();
+                }
                 RELOAD();
                 DISPATCH();
             }
