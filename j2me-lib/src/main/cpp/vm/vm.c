@@ -7,18 +7,7 @@
 #include <nj2me/nj.h>
 #include <nj2me/nj_app.h>
 #include "nj_midp.h"
-
-typedef struct {
-    nj_port port;
-    nj_vm *vm;
-    nj_app *app;
-    jobject jar;
-    nj_u4 frozen_at;
-    nj_u4 offset;
-    int frozen;
-    int guest_paused;
-    int jit_failed;
-} Runtime;
+#include "runtime.h"
 
 // The port gives each block its own mapping. Linux rounds lengths to the device page size.
 static void *code_alloc(void *ud, nj_size size) {
@@ -92,6 +81,11 @@ static void dispose(JNIEnv *env, Runtime *runtime) {
     if (runtime->vm) log_stats(runtime->vm);
     if (runtime->app) nj_app_close(runtime->vm, runtime->app);
     if (runtime->vm) nj_vm_destroy(runtime->vm);
+    if (runtime->audio) {
+        jclass cls = (*env)->GetObjectClass(env, runtime->audio);
+        (*env)->CallVoidMethod(env, runtime->audio, (*env)->GetMethodID(env, cls, "close", "()V"));
+        (*env)->DeleteGlobalRef(env, runtime->audio);
+    }
     if (runtime->jar) (*env)->DeleteGlobalRef(env, runtime->jar);
     free((void *)runtime->port.fs_dir);
     free(runtime);
@@ -115,6 +109,14 @@ static Runtime *create(JNIEnv *env, jobject jar, int width, int height, int touc
     runtime->port.millis = millis;
     runtime->port.sleep_ms = sleep_ms;
     runtime->port.log = log_message;
+    if ((*env)->GetJavaVM(env, &runtime->host) != JNI_OK) goto fail;
+    jclass audio = (*env)->FindClass(env, "javax/microedition/shell/VmAudio");
+    if (!audio) goto fail;
+    jobject output = (*env)->NewObject(env, audio, (*env)->GetMethodID(env, audio, "<init>", "()V"));
+    if (!output) goto fail;
+    runtime->audio = (*env)->NewGlobalRef(env, output);
+    if (!runtime->audio) goto fail;
+    android_media_init(runtime);
     // nj_vm_create installs the baseline JIT only when all three callbacks exist.
     if (jit) {
         runtime->port.code_alloc = code_alloc;
@@ -275,8 +277,7 @@ static int active(nj_vm *vm, nj_ref registry) {
 static int snapshot_ready(nj_vm *vm) {
     return nj_vm_running(vm) && vm->app && !vm->in_frame && !vm->in_callback &&
            !vm->paint_active && nj_vm_can_save(vm) && !vm->pcm_owner &&
-           !active(vm, vm->media_players) && !active(vm, vm->sensor_conns) &&
-           !active(vm, vm->bt_jobs);
+           !active(vm, vm->sensor_conns) && !active(vm, vm->bt_jobs);
 }
 
 JNIEXPORT jint JNICALL
@@ -292,6 +293,7 @@ Java_javax_microedition_shell_PrivateMidlet_snapshot(JNIEnv *env, jclass cls, jl
     if (!snapshot_ready(vm)) return NULL;
     nj_u1 *blob = NULL;
     nj_size size = 0;
+    if (!android_media_sync(vm)) return NULL;
     if (nj_vm_save_mem(vm, &blob, &size) != NJ_OK) return NULL;
     nj_surface *screen = &vm->screen;
     jsize bytes = screen->stride * screen->height;

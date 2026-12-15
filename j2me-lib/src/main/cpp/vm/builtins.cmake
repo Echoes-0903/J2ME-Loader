@@ -117,3 +117,57 @@ adapt_builtin(midp/nj_lib_m3g
     [=[r.lit = (mat != 0 && r.nrm != NULL && r.ncomp >= 3 && r.nlights > 0);]=]
     [=[r.lit = (mat != 0 && r.nrm != NULL && r.ncomp >= 3 && r.nlights > 0);
     if (r.lit && r.vcolor) r.amb = r.dif = 0xffffffffu;]=])
+
+# Keep the guest Player and the original encoded clip in the arena. The
+# existing platform player pump handles completion and finite loop counts.
+adapt_builtin(midp/nj_lib_media
+    # Android needs the WAV header, so bypass the PCM-only fast path.
+    "nj_ref spcm = wav_stream_try(vm, in, &wi);"
+    "nj_ref spcm = NULL;"
+    [=[    if (!wav_parse(barray_bytes(data), barray_len(data), &wi)) {]=]
+    [=[    const char *format = sniff_media(barray_bytes(data), barray_len(data));
+    int midi = !strcmp(format, "MIDI");
+    if (midi || !strcmp(format, "AMR") || !strcmp(format, "AMR-WB") ||
+        (barray_len(data) >= 12 && !memcmp(barray_bytes(data), "RIFF", 4) &&
+         !memcmp(barray_bytes(data) + 8, "WAVE", 4))) {
+        w_r(vm, p, F_P_DATA, "[B", data);
+        w_z(vm, p, F_P_PLAT, 1);
+        w_z(vm, p, F_P_MIDIK, midi);
+        if (wav_parse(barray_bytes(data), barray_len(data), &wi) && wi.rate > 0)
+            w_j(vm, p, F_P_DURATION, (nj_s8)wi.frames * 1000000LL / wi.rate);
+        nj_root_release(vm, mark);
+        ret->r = p;
+        return NJ_OK;
+    }
+    if (!wav_parse(barray_bytes(data), barray_len(data), &wi)) {]=]
+    [=[static void *midi_handle(nj_vm *vm, nj_ref player)
+{]=]
+    [=[#include "android_media.h"
+static void *midi_handle(nj_vm *vm, nj_ref player)
+{
+    if (r_z(vm, player, F_P_PLAT)) return player;]=]
+    [=[            (void)media_register(vm, self);
+        } else {
+            return nj_throw(vm, NJ_C_MEXC, "MIDI output unavailable");]=]
+    [=[            if (!media_register(vm, self)) {
+                audio_stop(vm->port->ud, self);
+                return nj_throw_oom(vm);
+            }
+        } else {
+            return nj_throw(vm, NJ_C_MEXC, "Android audio unavailable");]=]
+    [=[    media_midi_release(vm, self);]=]
+    [=[    /* stop already released the backend; keep the encoded source for realize. */]=]
+    [=[            int native_song = r_z(vm, player, F_P_STREAM) ||]=]
+    [=[            if (r_z(vm, player, F_P_PLAT)) {
+                w_z(vm, player, F_P_OPEN, 0);
+                return;
+            }
+            int native_song = r_z(vm, player, F_P_STREAM) ||]=]
+    [=[    /* Muting is not silence-by-volume:]=]
+    [=[    if (r_z(vm, self, F_P_PLAT)) audio_volume(vm->port->ud, self, 0);
+    /* Muting is not silence-by-volume:]=])
+
+adapt_builtin(core/nj_save
+    [=[    /* Playback resources are deliberately not part of a snapshot. */
+    vm->media_players = NULL;]=]
+    [=[    /* The registry holds guest Players only. Output opens on the next frame. */]=])
