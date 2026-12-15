@@ -1,5 +1,7 @@
 #pragma once
 
+int android_compile_method(nj_vm *, const nj_method *, nj_u1 *, nj_size, nj_jit_block *, nj_u4 *receivers);
+
 int android_compile_path(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 trace, nj_u4 end,
                          nj_u1 *buf, nj_size capacity, nj_jit_block *out);
 

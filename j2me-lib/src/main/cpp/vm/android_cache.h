@@ -84,7 +84,7 @@ static nj_u4 android_finish(uintptr_t result, nj_value *locals, nj_u4 budget, An
         from->links[which] = next;
     }
     nj_value *sp = chain->sp + from->block.exits[which].sp_delta;
-    if (!jit_guard(jit, &next->block, chain->frame, sp, budget - n)) return result;
+    if (!jit_guard(jit, next, chain->frame, sp, budget - n)) return result;
     // Sample successful forward transfers. One promotion attempt per resident
     // entry keeps a cold side exit or a failed compilation from causing churn.
     if (from->streak < 64 && !from->block.loop && !next->block.loop && next->pc > from->pc) {
@@ -102,4 +102,30 @@ static nj_u4 android_finish(uintptr_t result, nj_value *locals, nj_u4 budget, An
     AndroidBlock run;
     memcpy(&run, &next->code, sizeof(run));
     __attribute__((musttail)) return run((uintptr_t)sp, locals, budget - n, chain);
+}
+
+// The caller has already published its state and pushed a normal Java frame.
+// Only methods without mid-body exits, loops or monitors enter here. Reserve
+// one tick for invoke (charged by DISPATCH) and one for the selected return.
+__attribute__((always_inline)) int android_try_method(nj_vm *vm, nj_thread *th,
+                                                     nj_value **sp, nj_u4 *quantum) {
+    struct nj_jit *jit = vm->jit;
+    nj_frame *fr = &th->frames[th->nframes - 1];
+    nj_jit_entry *e = jit->whole[jit_method_bucket(fr->m)];
+    if (!e || e->method != fr->m || vm->engine != &jit->base ||
+        jit->mode != NJ_JIT_MODE_EXECUTE || *quantum < 2) return 0;
+#if NJ_ENABLE_DEBUG
+    if (vm->trace) return 0;
+#endif
+    nj_u4 budget = *quantum - 2;
+    if (!jit_guard(jit, e, fr, fr->sp, budget)) return 0;
+    nj_jit_ticket ticket = {e, NULL};
+    nj_u4 n = nj_jit_execute(vm, fr, &fr->pc, &fr->sp, budget, &ticket);
+    if (!n) return 0;
+    *quantum -= n + 1;
+    vm->insns += n + 1;
+    *sp = fr->locals;
+    if (fr->m->code[fr->pc] == 0xac) *(*sp)++ = fr->sp[-1];
+    nj_frame_pop_fast(th);
+    return 1;
 }

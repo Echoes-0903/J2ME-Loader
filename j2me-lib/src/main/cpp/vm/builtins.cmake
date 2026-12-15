@@ -610,7 +610,8 @@ adapt_builtin(core/nj_interp
     "nj_status nj_invoke_native(" "__attribute__((always_inline)) nj_status nj_invoke_native("
     [=[#include "nj_internal.h"]=]
     [=[#include "nj_internal.h"
-#include "runtime.h"]=]
+#include "runtime.h"
+int android_try_method(nj_vm *, nj_thread *, nj_value **, nj_u4 *);]=]
     # Keep the existing monomorphic hit path. Exchange the two receiver
     # entries on a secondary hit, after the normal object validity checks.
     [=[nj_method *dm = nj_method_lookup(rc, target->name,
@@ -631,15 +632,15 @@ adapt_builtin(core/nj_interp
                 total = target->arg_slots;
                 if (sp - stack < total) THROW("java/lang/VerifyError", "operand stack underflow");
                 SAVE();
-                if (nj_frame_push(vm, th, target, sp - total, total) != NJ_OK) goto do_unwind;
-                RELOAD();
-                DISPATCH();
+                goto push_java;
             }
             if (op != 0xb8 && e->kind == NJ_LINK_METHOD_STATIC) {]=]
     # Non-synchronized Java calls can push the frame directly after resolution.
     "            st = interp_invoke(vm, th, target, total, &sp, &pushed);"
     [=[            if (target->code && !(target->flags & NJ_ACC_SYNCHRONIZED)) {
+            push_java:
                 if (nj_frame_push(vm, th, target, sp - total, total) != NJ_OK) goto do_unwind;
+                if (vm->jit && android_try_method(vm, th, &sp, &quantum)) DISPATCH();
                 RELOAD();
                 DISPATCH();
             }
@@ -667,6 +668,32 @@ adapt_builtin(core/nj_interp
 
 # Link only compiled exits in the same method. Executable mappings stay RX.
 adapt_builtin(core/nj_jit
+    "static int jit_guard(struct nj_jit *jit, const nj_jit_block *b,"
+    "static int jit_guard(struct nj_jit *jit, const nj_jit_entry *entry,"
+    "    (void)jit;
+    if (b->insns > budget) {"
+    [=[    const nj_jit_block *b = &entry->block;
+    // Validate every receiver before any side effect. Mismatches resume
+    // at method entry, including nulls on an otherwise untaken branch.
+    for (nj_u4 mask = entry->receivers; mask; mask &= mask - 1) {
+        nj_ref obj = fr->locals[__builtin_ctz(mask)].r;
+        if (!nj_heap_owns_object_fast(jit->vm, obj) || obj->cls != entry->method->owner) return 0;
+    }
+    if (b->insns > budget) {]=]
+    "    nj_u4 code_methods[JIT_METHOD_BUCKETS];"
+    "    nj_u4 code_methods[JIT_METHOD_BUCKETS];
+    nj_jit_entry *whole[JIT_METHOD_BUCKETS];"
+    "    jit->code_methods[bucket] = mask;"
+    "    if (jit->whole[bucket] == remove) jit->whole[bucket] = NULL;
+    jit->code_methods[bucket] = mask;"
+    "    if (!NJ_JIT_COMPILE(jit->vm, m, pc, bytes, sizeof(bytes), &block)) {"
+    "    nj_u4 receivers = 0;
+    int whole = pc == 0 && android_compile_method(jit->vm, m, bytes, sizeof(bytes), &block, &receivers);
+    if (!whole && !NJ_JIT_COMPILE(jit->vm, m, pc, bytes, sizeof(bytes), &block)) {"
+    "    jit->stats.compiled_blocks++;"
+    "    e->receivers = receivers;
+    if (whole) jit->whole[jit_method_bucket(m)] = e;
+    jit->stats.compiled_blocks++;"
     "nj_u4 nj_jit_method_probe_mask(" "__attribute__((always_inline)) nj_u4 nj_jit_method_probe_mask("
     # Keep the compiler's machine-code buffer out of every native invocation.
     "static nj_jit_entry *jit_compile(" "static __attribute__((noinline)) nj_jit_entry *jit_compile("
@@ -728,7 +755,7 @@ static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budg
 {
     struct nj_jit *jit = vm->jit;
     /* Probe-only mode records]=]
-    "    nj_u4 pc;" "    nj_u4 pc, last_use;
+    "    nj_u4 pc;" "    nj_u4 pc, last_use, receivers;
     nj_u1 hot_exit, streak;
     struct nj_jit_entry *links[NJ_JIT_MAX_EXITS];"
     "    nj_u1 code_next[JIT_CODE_SETS];" "    nj_u4 clock;"
@@ -790,7 +817,8 @@ static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budg
     "        return completed;" "        return chain.done + completed;"
     "        *sp = incoming + e->block.exits[which].sp_delta;"
     [=[        *sp = incoming + e->block.exits[which].sp_delta;
-        if (chain.promote) android_promote(jit, chain.promote);]=])
+        if (chain.promote) android_promote(jit, chain.promote);]=]
+    "jit_guard(jit, &e->block," "jit_guard(jit, e,")
 
 # Allow Clang to inline frame pushes and JIT probes into the interpreter without combining
 # the rest of the embedded VM into the same optimization unit.
@@ -891,6 +919,7 @@ static int a64_decode(nj_vm]=]
     # Compute forward facts only for actual code generation.
     "int nj_arm64_compile(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u1 *buf,"
     [=[#include "android_flow.h"
+#include "android_method.h"
 
 int nj_arm64_compile(nj_vm *vm, const nj_method *m, nj_u4 pc,
                      nj_u1 *buf, nj_size capacity, nj_jit_block *out)
