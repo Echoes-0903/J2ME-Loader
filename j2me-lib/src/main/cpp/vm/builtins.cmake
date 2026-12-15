@@ -679,6 +679,10 @@ adapt_builtin(core/nj_jit
         nj_ref obj = fr->locals[__builtin_ctz(mask)].r;
         if (!nj_heap_owns_object_fast(jit->vm, obj) || obj->cls != entry->method->owner) return 0;
     }
+    for (nj_u4 mask = entry->arrays; mask; mask &= mask - 1) {
+        nj_ref obj = fr->locals[__builtin_ctz(mask)].r;
+        if (!nj_heap_owns_object_fast(jit->vm, obj) || obj->kind != NJ_OBJ_ARRAY) return 0;
+    }
     if (b->insns > budget) {]=]
     "    nj_u4 code_methods[JIT_METHOD_BUCKETS];"
     "    nj_u4 code_methods[JIT_METHOD_BUCKETS];
@@ -687,11 +691,12 @@ adapt_builtin(core/nj_jit
     "    if (jit->whole[bucket] == remove) jit->whole[bucket] = NULL;
     jit->code_methods[bucket] = mask;"
     "    if (!NJ_JIT_COMPILE(jit->vm, m, pc, bytes, sizeof(bytes), &block)) {"
-    "    nj_u4 receivers = 0;
-    int whole = pc == 0 && android_compile_method(jit->vm, m, bytes, sizeof(bytes), &block, &receivers);
+    "    nj_u4 receivers = 0, arrays = 0;
+    int whole = pc == 0 && android_compile_method(jit->vm, m, bytes, sizeof(bytes), &block, &receivers, &arrays);
     if (!whole && !NJ_JIT_COMPILE(jit->vm, m, pc, bytes, sizeof(bytes), &block)) {"
     "    jit->stats.compiled_blocks++;"
     "    e->receivers = receivers;
+    e->arrays = arrays;
     if (whole) jit->whole[jit_method_bucket(m)] = e;
     jit->stats.compiled_blocks++;"
     "nj_u4 nj_jit_method_probe_mask(" "__attribute__((always_inline)) nj_u4 nj_jit_method_probe_mask("
@@ -755,7 +760,7 @@ static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budg
 {
     struct nj_jit *jit = vm->jit;
     /* Probe-only mode records]=]
-    "    nj_u4 pc;" "    nj_u4 pc, last_use, receivers;
+    "    nj_u4 pc;" "    nj_u4 pc, last_use, receivers, arrays;
     nj_u1 hot_exit, streak;
     struct nj_jit_entry *links[NJ_JIT_MAX_EXITS];"
     "    nj_u1 code_next[JIT_CODE_SETS];" "    nj_u4 clock;"
@@ -833,13 +838,13 @@ adapt_builtin(core/nj_jit_arm64
     nj_u4 cold_pc, inverted;"
     # Preserve the original 64-instruction / 12-fault baseline. Only a
     # profiled edge may extend the window or skip a cold arm.
-    "nj_u4 pc, a64_scan *s)" "nj_u4 pc, a64_scan *s, nj_u4 trace, nj_u4 end)"
+    "nj_u4 pc, a64_scan *s)" "nj_u4 pc, a64_scan *s, nj_u4 trace, nj_u4 end, int whole)"
     "    if (!a64_scan_build(vm, m, pc, &scan)) return 0;"
-    "    if (!a64_scan_build(vm, m, pc, &scan, 0, m->code_len)) return 0;"
+    "    if (!a64_scan_build(vm, m, pc, &scan, 0, m->code_len, 0)) return 0;"
     "    if (capacity > NJ_JIT_MAX_CODE_BYTES) capacity = NJ_JIT_MAX_CODE_BYTES;
-    if (!a64_scan_build(vm, m, pc, &scan, 0, m->code_len))"
+    if (!a64_scan_build(vm, m, pc, &scan, 0, m->code_len, 0))"
     "    if (capacity > NJ_JIT_MAX_CODE_BYTES) capacity = NJ_JIT_MAX_CODE_BYTES;
-    if (!a64_scan_build(vm, m, pc, &scan, trace, end))"
+    if (!a64_scan_build(vm, m, pc, &scan, trace, end, 0))"
     "while (pos < m->code_len && n < NJ_JIT_MAX_BLOCK_INSNS)"
     "while (pos < end && n < NJ_JIT_MAX_BLOCK_INSNS)"
     "        if (b.guarding && nfaults >= NJ_JIT_MAX_FAULTS) break;"
@@ -901,20 +906,31 @@ static int a64_decode(nj_vm]=]
     [=[android_guard_receiver(w, b, fault);
         if (size == 3) {]=]
 
+    # Whole methods check budgets at IR loop headers, including non-entry targets.
+    "            if (b.target < pos) {"
+    "            if (whole && b.target < pos) {
+                if (delta) return 0;
+                s->jump_back[njumps] = 0u;
+            } else if (b.target < pos) {"
     # A hot method entry can span early returns. End each such path at
     # its own return PC so normal frame removal and monitor release run once.
     "        if (!a64_decode(vm, m, pos, &b)) break;"
     [=[        if (!a64_decode(vm, m, pos, &b)) {
             unsigned op = m->code[pos];
-            if (pc || !android_return(op) || njumps >= NJ_JIT_MAX_EXITS) break;
-            for (i = 0; i < njumps && s->jump_target[i] <= pos; ++i) {}
-            if (i == njumps) break;
-            b = (a64_bytecode){ .op = op, .length = 1, .branch = 2, .target = pos };
+            if (whole && (op == 0x30 || op == 0x51)) {
+                b = (a64_bytecode){ .op = op, .length = 1, .need = op == 0x30 ? 2 : 3,
+                                    .change = op == 0x30 ? -1 : -3 };
+            } else {
+                if (pc || !android_return(op) || njumps >= NJ_JIT_MAX_EXITS) break;
+                for (i = 0; i < njumps && s->jump_target[i] <= pos; ++i) {}
+                if (i == njumps) break;
+                b = (a64_bytecode){ .op = op, .length = 1, .branch = 2, .target = pos };
+            }
         }]=]
     "            } else if (b.target == pos) {"
     "            } else if (b.target == pos && !android_return(b.op)) {"
     "        if (s->jump_target[i] >= s->end) {"
-    "        if (s->jump_target[i] >= s->end || s->jump_target[i] == s->cold_pc || android_return(s->ins[insn].op)) {"
+    "        if (s->jump_target[i] >= s->end || (s->inverted && s->jump_target[i] == s->cold_pc) || android_return(s->ins[insn].op)) {"
 
     # Compute forward facts only for actual code generation.
     "int nj_arm64_compile(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u1 *buf,"

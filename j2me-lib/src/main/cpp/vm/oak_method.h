@@ -11,10 +11,11 @@ extern "C" {
 enum { OAK_MAX_OPS = 65 };
 typedef struct {
     int32_t imm;
-    uint8_t op, lhs, rhs, uses, label, target, cost;
+    uint8_t op, lhs, rhs, extra, uses, label, target, cost;
+    uint8_t budget_exit; // one-based exit at a loop header
 } OakOp;
 
-unsigned oak_emit(const OakOp *ops, unsigned count, uint8_t *out, unsigned capacity);
+unsigned oak_emit(const OakOp *ops, unsigned count, unsigned loop_cost, int fp, uint8_t *out, unsigned capacity);
 
 #ifdef __cplusplus
 }

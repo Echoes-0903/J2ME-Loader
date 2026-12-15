@@ -105,7 +105,7 @@ static nj_u4 android_finish(uintptr_t result, nj_value *locals, nj_u4 budget, An
 }
 
 // The caller has already published its state and pushed a normal Java frame.
-// Only methods without mid-body exits, loops or monitors enter here. Reserve
+// On a side exit RELOAD picks up the callee at the published PC and SP. Reserve
 // one tick for invoke (charged by DISPATCH) and one for the selected return.
 __attribute__((always_inline)) int android_try_method(nj_vm *vm, nj_thread *th,
                                                      nj_value **sp, nj_u4 *quantum) {
@@ -122,10 +122,16 @@ __attribute__((always_inline)) int android_try_method(nj_vm *vm, nj_thread *th,
     nj_jit_ticket ticket = {e, NULL};
     nj_u4 n = nj_jit_execute(vm, fr, &fr->pc, &fr->sp, budget, &ticket);
     if (!n) return 0;
+    unsigned op = fr->m->code[fr->pc];
+    if (op != 0xac && op != 0xae && op != 0xb1) {
+        *quantum -= n;
+        vm->insns += n;
+        return 0;
+    }
     *quantum -= n + 1;
     vm->insns += n + 1;
     *sp = fr->locals;
-    if (fr->m->code[fr->pc] == 0xac) *(*sp)++ = fr->sp[-1];
+    if (op != 0xb1) *(*sp)++ = fr->sp[-1];
     nj_frame_pop_fast(th);
     return 1;
 }
