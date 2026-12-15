@@ -1,5 +1,6 @@
 package javax.microedition.shell;
 
+import android.graphics.Bitmap;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -183,7 +184,12 @@ final class PrivateMidlet extends MIDlet {
 						&& (session.vmUi == null || !session.vmUi.visible());
 				restoredFrame = false;
 			}
-			if (changed) g.drawRGB(pixels, 0, getWidth(), 0, 0, getWidth(), getHeight(), false);
+			if (changed) {
+				// The guest replaces the whole opaque screen. Keep the raw array for frame comparison.
+				Bitmap target = g.getBitmap();
+				if (target.hasAlpha()) target.setHasAlpha(false);
+				target.setPixels(pixels, 0, getWidth(), 0, 0, getWidth(), getHeight());
+			}
 			frameReady = true;
 		}
 

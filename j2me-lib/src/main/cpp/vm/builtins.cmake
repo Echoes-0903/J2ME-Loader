@@ -226,6 +226,12 @@ static int nj_midp_pointer_inner(nj_vm *vm, int x, int y, int kind);]=]
 # Loader.load(String) may refer directly to a texture. Reuse the existing
 # external-image path and return the single Image2D as an Object3D array.
 adapt_builtin(midp/nj_lib_m3g
+    # ARM64 floor rounds in one instruction. Keep the upper-edge correction
+    # for tiny negative coordinates that round back to 1.0f.
+    [=[fs = s - (float)(nj_s4)s;
+        if (fs < 0.0f) { fs += 1.0f; }]=] "fs = s - floorf(s);"
+    [=[ft = t - (float)(nj_s4)t;
+        if (ft < 0.0f) { ft += 1.0f; }]=] "ft = t - floorf(t);"
     [=[nj_status st = m3g_build_objects(vm, (const nj_u1 *)data, len, cname, ret);]=]
     [=[if ((len >= 8 && !memcmp(data, "\211PNG\r\n\032\n", 8)) ||
             (len >= 2 && !memcmp(data, "\377\330", 2))) {
@@ -562,6 +568,26 @@ adapt_builtin(core/nj_interp
 
 # Link only compiled exits in the same method. Executable mappings stay RX.
 adapt_builtin(core/nj_jit
+    # Keep map allocation and block analysis off the per-site probe's stack.
+    "static nj_u2 *jit_map_for(" "static __attribute__((noinline)) nj_u2 *jit_map_for("
+    "    if (m == jit->cur_method) return jit->cur_map;" ""
+    "map = jit_map_for(jit, m);" "map = m == jit->cur_method ? jit->cur_map : jit_map_for(jit, m);"
+    "int nj_jit_probe("
+    [=[#if NJ_JIT_HOST_SUPPORTED
+static __attribute__((noinline)) int android_probe_hot(nj_vm *, const nj_method *,
+        nj_u4, nj_u4, nj_u2 *, nj_jit_ticket *);
+#endif
+
+int nj_jit_probe(]=]
+    "    /* Probe-only mode records"
+    [=[    return android_probe_hot(vm, m, pc, budget, cell, ticket);
+}
+
+static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budget,
+                             nj_u2 *cell, nj_jit_ticket *ticket)
+{
+    struct nj_jit *jit = vm->jit;
+    /* Probe-only mode records]=]
     "    nj_u4 pc;" "    nj_u4 pc, last_use;
     struct nj_jit_entry *links[NJ_JIT_MAX_EXITS];"
     "    nj_u1 code_next[JIT_CODE_SETS];" "    nj_u4 clock;"
