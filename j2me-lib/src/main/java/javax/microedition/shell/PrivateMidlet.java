@@ -70,7 +70,7 @@ final class PrivateMidlet extends MIDlet {
 				handle = open(bytes, mainClass, canvas.getWidth(), canvas.getHeight(), canvas.hasPointerEvents(), jit,
 						J2meInstaller.fileSystemRoot().getAbsolutePath());
 				if (handle != 0) {
-					states = new VmStateFile(bytes, canvas.getWidth(), canvas.getHeight(), blobLimit(handle));
+					states = new VmStateFile(bytes, canvas.getWidth(), canvas.getHeight(), payloadLimit(handle));
 				}
 			} catch (IOException e) {
 				throw new IllegalStateException("Cannot read MIDlet JAR", e);
@@ -149,7 +149,7 @@ final class PrivateMidlet extends MIDlet {
 		@Override protected void pointerDragged(int x, int y) { send(2, 0, x, y); }
 	}
 
-	private static native int blobLimit(long handle);
+	private static native int payloadLimit(long handle);
 	private static native byte[] snapshot(long handle);
 	private static native long restore(long handle, byte[] payload, int[] pixels, boolean running, boolean touch);
 	private static native long open(ByteBuffer jar, String name, int width, int height, boolean touch, boolean jit, String fsDir);

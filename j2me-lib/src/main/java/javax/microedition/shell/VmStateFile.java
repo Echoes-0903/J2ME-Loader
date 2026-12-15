@@ -10,21 +10,20 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 
-/** J2ME state v2. Bind the entire payload (including NanoJ2ME's header) to the exact JAR and screen. */
+/** J2ME state v3. Bind the entire payload (including NanoJ2ME's header) to the exact JAR and screen. */
 final class VmStateFile {
-	private static final int MAGIC = 0x4A325302; // J2S + format version
+	private static final int MAGIC = 0x4A325303; // J2S + format version
 	private static final int SHA_BYTES = 32;
+	private static final int BLOCK_HEADER = 1 + 2 * Integer.BYTES;
 	private final byte[] header;
-	private final int frameBytes;
 	private final int maxPayload;
 
-	VmStateFile(ByteBuffer jar, int width, int height, int blobLimit) {
+	VmStateFile(ByteBuffer jar, int width, int height, int payloadLimit) {
 		MessageDigest hash = sha256();
 		hash.update(jar.duplicate());
 		header = ByteBuffer.allocate(12 + SHA_BYTES).putInt(MAGIC)
 				.putInt(width).putInt(height).put(hash.digest()).array();
-		frameBytes = width * height * 4;
-		maxPayload = 1 + frameBytes + blobLimit;
+		maxPayload = payloadLimit;
 	}
 
 	private static MessageDigest sha256() {
@@ -45,7 +44,7 @@ final class VmStateFile {
 		try (FileInputStream file = new FileInputStream(source);
 			 DataInputStream in = new DataInputStream(file)) {
 			long size = file.getChannel().size() - header.length - SHA_BYTES;
-			if (size <= 1 + frameBytes || size > maxPayload) return null;
+			if (size <= BLOCK_HEADER || size > maxPayload) return null;
 			byte[] actual = new byte[header.length];
 			in.readFully(actual);
 			if (!Arrays.equals(actual, header)) return null;

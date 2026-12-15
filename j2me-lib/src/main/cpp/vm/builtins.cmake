@@ -222,6 +222,33 @@ static void *midi_handle(nj_vm *vm, nj_ref player)
     /* Muting is not silence-by-volume:]=])
 
 adapt_builtin(core/nj_save
+    # GC folds the unallocated tail into the free list. Reuse the preflight
+    # walk's unused count output to capture the end of the last allocated
+    # block. Keep interior holes, object offsets and heap capacity unchanged.
+    "nj_u4 *out_count)" "nj_size *image_end)"
+    "nj_u4 count = 0u;" "nj_size last_end = 0u;"
+    "            count++;" "            last_end = (nj_size)(p - vm->heap.base) + sz;"
+    [=[if (out_count) {
+        *out_count = count;]=]
+    [=[if (image_end) {
+        *image_end = last_end;]=]
+    "nj_u4 objects = 0u;" "nj_size image_size = 0u;"
+    "arena_walk(vm, NULL, NULL, &objects);" "arena_walk(vm, NULL, NULL, &image_size);"
+    "nj_u8 midlet_ms)" "nj_u8 midlet_ms, nj_size image_size)"
+    "save_header(hdr, vm, abi, arena_crc, midlet_ms);"
+    "save_header(hdr, vm, abi, arena_crc, midlet_ms, image_size);"
+    "put_u64(h + 32, (nj_u8)vm->heap.bump);" "put_u64(h + 32, (nj_u8)image_size);"
+    "nj_crc_update(0u, vm->heap.base, vm->heap.bump)" "nj_crc_update(0u, vm->heap.base, image_size)"
+    "sw_body(w, vm->heap.base, vm->heap.bump)" "sw_body(w, vm->heap.base, image_size)"
+
+    # Use Android's IEEE CRC32 for bulk data. Keep tiny field writes inline.
+    "static const nj_u4 nj_crc_nibble[16] = {"
+    [=[#include <zlib.h>
+static const nj_u4 nj_crc_nibble[16] = {]=]
+    "    crc = ~crc;"
+    [=[    if (n >= 64) return (nj_u4)crc32(crc, p, n);
+    crc = ~crc;]=]
+
     [=[    /* Playback resources are deliberately not part of a snapshot. */
     vm->media_players = NULL;]=]
     [=[    /* The registry holds guest Players only. Output opens on the next frame. */]=])

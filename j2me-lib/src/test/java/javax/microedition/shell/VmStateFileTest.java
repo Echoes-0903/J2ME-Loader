@@ -12,16 +12,16 @@ import org.junit.rules.TemporaryFolder;
 public class VmStateFileTest {
 	@Rule public TemporaryFolder files = new TemporaryFolder();
 	private final ByteBuffer jar = ByteBuffer.wrap(new byte[]{1, 2, 3});
-	private final VmStateFile format = new VmStateFile(jar, 2, 3, 8);
-	private final byte[] payload = new byte[1 + 2 * 3 * 4 + 8];
+	private final byte[] payload = new byte[32];
+	private final VmStateFile format = new VmStateFile(jar, 2, 3, payload.length);
 
 	@Test public void bindsJarAndGeometryAcrossSessions() throws Exception {
 		File slot = files.newFile();
 		assertTrue(format.write(slot, payload));
 		assertEquals(0, jar.position());
-		assertArrayEquals(payload, new VmStateFile(jar, 2, 3, 8).read(slot));
-		assertNull(new VmStateFile(jar, 3, 2, 8).read(slot));
-		assertNull(new VmStateFile(ByteBuffer.wrap(new byte[]{1, 2, 4}), 2, 3, 8).read(slot));
+		assertArrayEquals(payload, new VmStateFile(jar, 2, 3, payload.length).read(slot));
+		assertNull(new VmStateFile(jar, 3, 2, payload.length).read(slot));
+		assertNull(new VmStateFile(ByteBuffer.wrap(new byte[]{1, 2, 4}), 2, 3, payload.length).read(slot));
 	}
 
 	@Test public void rejectsCorruptionAndTruncation() throws Exception {

@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <lz4.h>
 #include <android/log.h>
 #include <stdlib.h>
 #include <string.h>
@@ -288,12 +289,17 @@ static int snapshot_ready(nj_vm *vm) {
            !active(vm, vm->sensor_conns) && !active(vm, vm->bt_jobs);
 }
 
+// J2S v3: lifecycle flag, packed screen length and raw VM length (little-endian),
+// followed by independent LZ4 blocks. The screen dimensions come from the session.
+enum { STATE_HEADER = 1 + 2 * sizeof(nj_u4) };
+
 JNIEXPORT jint JNICALL
-Java_javax_microedition_shell_PrivateMidlet_blobLimit(JNIEnv *env, jclass cls, jlong handle) {
-    return (jint)nj_vm_blob_max(((Runtime *)handle)->vm);
+Java_javax_microedition_shell_PrivateMidlet_payloadLimit(JNIEnv *env, jclass cls, jlong handle) {
+    nj_vm *vm = ((Runtime *)handle)->vm;
+    return STATE_HEADER + LZ4_compressBound(vm->screen.stride * vm->screen.height)
+           + LZ4_compressBound(nj_vm_blob_max(vm));
 }
 
-// Payload: lifecycle flag, ARGB framebuffer, then NanoJ2ME's relocatable VM blob.
 JNIEXPORT jbyteArray JNICALL
 Java_javax_microedition_shell_PrivateMidlet_snapshot(JNIEnv *env, jclass cls, jlong handle) {
     Runtime *runtime = (Runtime *)handle;
@@ -305,14 +311,24 @@ Java_javax_microedition_shell_PrivateMidlet_snapshot(JNIEnv *env, jclass cls, jl
     if (nj_vm_save_mem(vm, &blob, &size) != NJ_OK) return NULL;
     nj_surface *screen = &vm->screen;
     jsize bytes = screen->stride * screen->height;
-    jbyteArray result = (*env)->NewByteArray(env, 1 + bytes + size);
-    if (result) {
-        jbyte paused = runtime->guest_paused;
-        (*env)->SetByteArrayRegion(env, result, 0, 1, &paused);
-        (*env)->SetByteArrayRegion(env, result, 1, bytes, screen->pixels);
-        (*env)->SetByteArrayRegion(env, result, 1 + bytes, size, (const jbyte *)blob);
-    }
+    int frame_bound = LZ4_compressBound(bytes);
+    int blob_bound = LZ4_compressBound(size);
+    char *packed = malloc(STATE_HEADER + frame_bound + blob_bound);
+    nj_u4 frame = packed ? LZ4_compress_fast(screen->pixels, packed + STATE_HEADER,
+                                             bytes, frame_bound, 4) : 0;
+    int body = frame ? LZ4_compress_fast((const char *)blob, packed + STATE_HEADER + frame,
+                                         size, blob_bound, 4) : 0;
     free(blob);
+    jbyteArray result = NULL;
+    if (body) {
+        packed[0] = runtime->guest_paused;
+        memcpy(packed + 1, &frame, sizeof(frame));
+        memcpy(packed + 1 + sizeof(frame), &size, sizeof(size));
+        jsize length = STATE_HEADER + frame + body;
+        result = (*env)->NewByteArray(env, length);
+        if (result) (*env)->SetByteArrayRegion(env, result, 0, length, (const jbyte *)packed);
+    }
+    free(packed);
     return result;
 }
 
@@ -323,7 +339,7 @@ Java_javax_microedition_shell_PrivateMidlet_restore(JNIEnv *env, jclass cls, jlo
     Runtime *old = (Runtime *)handle;
     nj_surface *screen = &old->vm->screen;
     jsize bytes = screen->stride * screen->height;
-    jsize size = (*env)->GetArrayLength(env, state) - bytes - 1;
+    jsize size = (*env)->GetArrayLength(env, state) - STATE_HEADER;
     if (size <= 0 || bytes != (*env)->GetArrayLength(env, pixels) * 4 ||
         !snapshot_ready(old->vm)) return 0;
 
@@ -336,14 +352,21 @@ Java_javax_microedition_shell_PrivateMidlet_restore(JNIEnv *env, jclass cls, jlo
     jbyte *data = (*env)->GetByteArrayElements(env, state, NULL);
     if (!data) goto fail;
     next->guest_paused = data[0];
-    int rc = nj_vm_load_mem(vm, (const nj_u1 *)data + 1 + bytes, size);
+    nj_u4 frame, raw;
+    memcpy(&frame, data + 1, sizeof(frame));
+    memcpy(&raw, data + 1 + sizeof(frame), sizeof(raw));
+    const char *packed = (const char *)data + STATE_HEADER;
+    nj_u1 *blob = frame > 0 && frame < (nj_u4)size && raw > 0 && raw <= nj_vm_blob_max(vm)
+                  ? malloc(raw) : NULL;
+    int ok = blob && LZ4_decompress_safe(packed + frame, (char *)blob, size - frame, raw) == (int)raw
+             && nj_vm_load_mem(vm, blob, raw) == NJ_OK;
+    free(blob);
+    ok = ok && vm->screen.stride * vm->screen.height == bytes
+         && LZ4_decompress_safe(packed, vm->screen.pixels, frame, bytes) == bytes;
     (*env)->ReleaseByteArrayElements(env, state, data, JNI_ABORT);
-    if (rc != NJ_OK || !link_m3g(vm) || !snapshot_ready(vm) ||
-        vm->screen.stride * vm->screen.height != bytes)
-        goto fail;
+    if (!ok || !link_m3g(vm) || !snapshot_ready(vm)) goto fail;
 
     set_touch(vm, touch);
-    (*env)->GetByteArrayRegion(env, state, 1, bytes, vm->screen.pixels);
     if (!running) freeze(next);
     else if (!lifecycle(next, JNI_FALSE) || !nj_vm_running(vm)) goto fail;
     (*env)->SetIntArrayRegion(env, pixels, 0, bytes / 4, (const jint *)vm->screen.pixels);
