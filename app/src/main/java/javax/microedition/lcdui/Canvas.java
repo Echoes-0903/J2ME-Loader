@@ -693,6 +693,10 @@ public abstract class Canvas extends Displayable {
 		offscreen.copyTo(offscreenCopy);
 	}
 
+	protected final boolean scheduleRepaint(long uptime) {
+		return (uptime == 0 || fpsLimit <= 0) && Display.getEventQueue().scheduleRepaint(this, uptime);
+	}
+
 	public final void repaint() {
 		repaint(0, 0, width, height);
 	}

@@ -49,7 +49,10 @@ final class PrivateMidlet extends MIDlet {
 		if (session.vmUi != null) session.vmUi.refresh(handle, true);
 		restoredFrame = true;
 		canvas.wakeAt = canvas.nextTick = 0;
-		if (running) midletThread.post(repaint);
+		if (running) {
+			canvas.cancelFrame();
+			midletThread.post(repaint);
+		}
 		return true;
 	}
 
@@ -90,14 +93,14 @@ final class PrivateMidlet extends MIDlet {
 	@Override
 	public synchronized void pauseApp() {
 		running = false;
-		midletThread.removeCallbacks(repaint);
+		canvas.cancelFrame();
 		if (handle != 0 && !lifecycle(handle, true)) throw new IllegalStateException("Guest pauseApp failed");
 	}
 
 	@Override
 	public synchronized void destroyApp(boolean unconditional) {
 		running = false;
-		midletThread.removeCallbacks(repaint);
+		canvas.cancelFrame();
 		if (handle != 0) {
 			close(handle);
 			handle = 0;
@@ -142,6 +145,11 @@ final class PrivateMidlet extends MIDlet {
 
 		private final int[] pixels = new int[getWidth() * getHeight()];
 
+		void cancelFrame() {
+			scheduleRepaint(0);
+			midletThread.removeCallbacks(repaint);
+		}
+
 		VmCanvas() {
 			super(true);
 		}
@@ -181,10 +189,13 @@ final class PrivateMidlet extends MIDlet {
 					else main.post(() -> session.fail(new IllegalStateException("Guest frame failed")));
 					return;
 				}
-				midletThread.removeCallbacks(repaint);
+
 				// Align the nearest tick to a pending timer instead of missing it by a millisecond.
 				if (wakeAt > nextFrame && wakeAt - nextFrame <= 500 / TICKS_PER_SECOND) nextFrame = wakeAt;
-				midletThread.postAtTime(repaint, nextFrame);
+				if (!scheduleRepaint(nextFrame)) {
+					midletThread.removeCallbacks(repaint);
+					midletThread.postAtTime(repaint, nextFrame);
+				}
 				if (advance && session.vmUi != null) session.vmUi.refresh(handle, false);
 				changed = (result == 1 || lastOutput == null)
 						&& (session.vmUi == null || !session.vmUi.visible());

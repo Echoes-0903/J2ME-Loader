@@ -117,7 +117,7 @@ static int android_defer_block(struct nj_jit *jit, const nj_method *m, nj_u4 pc,
                                nj_u2 *cell, nj_u2 heat) {
     if (!pc || !jit->compiler || jit->mode != NJ_JIT_MODE_EXECUTE ||
         jit->stats.compiled_blocks >= NJ_JIT_CACHE_ENTRIES * 3 / 4 ||
-        android_heat_age(jit, heat) < 4) return 0; // roughly 16 ticks
+        android_heat_age(jit, heat) < 12) return 0; // roughly 48 ticks
     nj_u4 started = android_compile_clock();
     int result = android_submit(jit->compiler, jit->vm, m, pc, 0, m->code_len, 0, 0);
     android_charge_compile(jit, started, result == COMPILE_QUEUED);

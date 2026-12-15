@@ -17,6 +17,9 @@
 
 package javax.microedition.lcdui.event;
 
+import android.os.SystemClock;
+
+import javax.microedition.lcdui.Canvas;
 import javax.microedition.util.LinkedList;
 
 /**
@@ -34,6 +37,22 @@ public class EventQueue implements Runnable {
 	private Thread thread;
 	private boolean running;
 	private boolean continuerun;
+	private volatile Canvas timedCanvas;
+	private long repaintAt;
+
+	// Only the event thread arms the next frame. Lifecycle calls may cancel it.
+	public boolean scheduleRepaint(Canvas canvas, long when) {
+		synchronized (waiter) {
+			if (when == 0) {
+				if (timedCanvas == canvas) timedCanvas = null;
+				return true;
+			}
+			if (immediate || Thread.currentThread() != thread) return false;
+			timedCanvas = canvas;
+			repaintAt = when;
+			return true;
+		}
+	}
 
 	/**
 	 * Enable immediate processing mode.
@@ -183,15 +202,24 @@ public class EventQueue implements Runnable {
 					synchronized (callbackLock) {
 						event.run();
 					}
-				} else {
+				}
+				// Even a continuous stream of input must not starve a due frame.
+				if (event == null || timedCanvas != null) {
+					Canvas due = null;
 					synchronized (waiter) {
-						if (continuerun) {
+						long delay = timedCanvas == null ? 0 : repaintAt - SystemClock.uptimeMillis();
+						if (timedCanvas != null && delay <= 0) {
+							due = timedCanvas;
+							timedCanvas = null;
+						} else if (event != null) {
+							continue;
+						} else if (continuerun) {
 							continuerun = false;
 						} else {
 							running = false;
 
 							try {
-								waiter.wait();
+								waiter.wait(delay);
 							} catch (InterruptedException ie) {
 								ie.printStackTrace();
 							}
@@ -199,6 +227,7 @@ public class EventQueue implements Runnable {
 							running = true;
 						}
 					}
+					if (due != null) due.repaint();
 				}
 			}
 		}

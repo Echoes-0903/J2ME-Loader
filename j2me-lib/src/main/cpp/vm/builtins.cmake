@@ -413,6 +413,40 @@ static const nj_u4 nj_crc_nibble[16] = {]=]
 # Independent palette loads can overlap on ARM64. Keep the original
 # fixed-point address calculation and scalar tail for short rows.
 adapt_builtin(midp/nj_mascot_raster
+    [=[    if (has_tex || smooth || env_smooth) {
+        subpixel = 1;
+    }]=]
+    [=[    if (has_tex || smooth || env_smooth) {
+        subpixel = 1;
+    }
+#if NJ_MASCOT_RASTER_SPANS
+    // The opaque palette path only interpolates UVs. Keep the edge
+    // rounding and left-clip adjustment identical to the generic walk.
+    if (mode == MR_MODE_TEX_RAW_PUT
+#if MR_ACCEL_COLLECT
+        && !st->coverage
+#endif
+    ) {
+        for (y = y_start; y < y_end; ++y) {
+            nj_s4 left = (nj_s4)(x >> MR_FP);
+            nj_s4 right = (nj_s4)(x2 >> MR_FP);
+            nj_s4 start = left < clip_x1 ? clip_x1 : left;
+            if (right > clip_x2) right = clip_x2;
+            if (start < right) {
+                nj_s4 t = MR_FP_ONE - (nj_s4)(x & (MR_FP_ONE - 1));
+                nj_s4 uu = (nj_s4)u + (nj_s4)(((nj_s8)du * t) >> MR_FP) + du * (start - left);
+                nj_s4 vv = (nj_s4)v + (nj_s4)(((nj_s8)dv * t) >> MR_FP) + dv * (start - left);
+                mr_span_tex_raw4(base + (nj_s8)y * stride + (nj_s8)start * 4,
+                                 right - start, uu, vv, du, dv, t_raster, t_palette, t_wbit, t_mask);
+            }
+            x += dx;
+            x2 += dx2;
+            u += du_row;
+            v += dv_row;
+        }
+        return;
+    }
+#endif]=]
     "static void mr_span_tex_raw4(nj_u1 *pp,"
     "static void mr_span_tex_raw4(nj_u1 *restrict pp,"
     "    while (n-- > 0) {
@@ -464,6 +498,48 @@ static const nj_builtin_method xf_methods[] = {
     [=[m3_set(vm,self,"_sx",w);m3_set(vm,self,"_sy",h);]=]
     [=[m3_set(vm,self,"_pw",w);m3_set(vm,self,"_ph",h);]=]
     [=[#include "nj_mascot_scene.inc"]=] "${mascot_scene}"
+    [=[static void m3_order_sort(nj_u4 *order, nj_u4 n, const m3_qprim *q)
+{]=]
+    [=[// Stable byte passes preserve submission order for equal depths. Flipping
+// the low 31 bits maps signed descending depth to unsigned ascending keys.
+static __attribute__((noinline)) void android_sort_depth(nj_u4 *order, nj_u4 n, const m3_qprim *q)
+{
+    nj_u4 tmp[2048];
+    nj_u4 *src = order, *dst = tmp;
+    nj_u4 diff = 0;
+    for (nj_u4 i = 0; i < n; ++i) {
+        order[i] = i;
+        diff |= (nj_u4)q[i].z ^ (nj_u4)q[0].z;
+    }
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        if (!((diff >> shift) & 255u)) continue;
+        nj_u4 counts[256] = {0};
+        for (nj_u4 i = 0; i < n; ++i)
+            ++counts[(((nj_u4)q[i].z ^ 0x7fffffffu) >> shift) & 255u];
+        nj_u4 sum = 0;
+        for (unsigned i = 0; i < 256; ++i) {
+            nj_u4 count = counts[i];
+            counts[i] = sum;
+            sum += count;
+        }
+        for (nj_u4 i = 0; i < n; ++i) {
+            nj_u4 index = src[i];
+            unsigned bucket = (((nj_u4)q[index].z ^ 0x7fffffffu) >> shift) & 255u;
+            dst[counts[bucket]++] = index;
+        }
+        nj_u4 *swap = src;
+        src = dst;
+        dst = swap;
+    }
+    if (src != order) memcpy(order, src, n * sizeof(*order));
+}
+
+static void m3_order_sort(nj_u4 *order, nj_u4 n, const m3_qprim *q)
+{
+    if (n >= 128 && n <= 2048) {
+        android_sort_depth(order, n, q);
+        return;
+    }]=]
     # Commands can flush mid-list. Reuse the field and buffer, but read
     # the live count and refresh the array reference on growth.
     "typedef struct m3_scene {"
