@@ -17,13 +17,13 @@ import ru.woesss.j2me.jar.Descriptor;
 final class EmbeddedMicroLoader extends MicroLoader {
 	private final J2meInstaller.PreparedApp app;
 	private final boolean jit;
-	private final PrivateMidlet.Failure failure;
+	private final J2meSession session;
 
-	EmbeddedMicroLoader(Context context, J2meInstaller.PreparedApp app, boolean jit, PrivateMidlet.Failure failure) {
+	EmbeddedMicroLoader(Context context, J2meInstaller.PreparedApp app, boolean jit, J2meSession session) {
 		super(context, app.directory.getAbsolutePath());
 		this.app = app;
 		this.jit = jit;
-		this.failure = failure;
+		this.session = session;
 	}
 
 	@Override
@@ -31,7 +31,7 @@ final class EmbeddedMicroLoader extends MicroLoader {
 			IllegalAccessException, NoSuchMethodException, InvocationTargetException, IOException {
 		if (app.rawJar == null) return super.loadMIDlet(mainClass);
 		AppClassLoader.setDataDir(app.directory);
-		return new PrivateMidlet(app.rawJar, mainClass, jit, failure);
+		return new PrivateMidlet(app.rawJar, mainClass, jit, session);
 	}
 
 	@Override

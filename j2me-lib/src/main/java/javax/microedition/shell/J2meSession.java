@@ -122,9 +122,15 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 	private final ExternalVideoOutput gatedVideoOutput = new ExternalVideoOutput() {
 		@Override public void onFrame(Bitmap bitmap) {
 			ExternalVideoOutput output = videoOutput;
-			// Never wait here: Canvas calls this while holding its buffer lock.
-			if (!visible || !lifecycleGate.acceptsOutput()) return;
-			if (frameCallbackEnabled) {
+			// Pause closes admission before the VM step. Finish delivering an admitted
+			// frame before the lifecycle worker drains LCDUI and reports PAUSED.
+			Displayable target = current;
+			PrivateMidlet.VmCanvas vm = target instanceof PrivateMidlet.VmCanvas
+					? (PrivateMidlet.VmCanvas) target : null;
+			boolean active = visible && lifecycleGate.acceptsOutput();
+			if (vm == null ? !active : state != State.RUNNING || !vm.frameReady) return;
+			// Frame-driven input must keep ticking even when the bitmap did not change.
+			if (active && frameCallbackEnabled) {
 				try {
 					callbacks.onFrameCallback(frameCallbackSequence.incrementAndGet());
 				} catch (Throwable error) {
@@ -132,13 +138,8 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 					mainHandler.post(() -> callbacks.onError(error));
 				}
 			}
-			if (output != null) {
-				Displayable target = current;
-				if (target instanceof PrivateMidlet.VmCanvas) {
-					((PrivateMidlet.VmCanvas) target).framePublished();
-				}
-				output.onFrame(bitmap);
-			}
+			if (vm != null && !vm.shouldPublish(output)) return;
+			if (output != null) output.onFrame(bitmap);
 		}
 		@Override public void onVideoSizeChanged(int width, int height) {
 			ExternalVideoOutput output = videoOutput;
@@ -272,7 +273,7 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 		}
 		try {
 			appName = prepared.name;
-			MicroLoader loader = new EmbeddedMicroLoader(activity, prepared, jit, this::fail);
+			MicroLoader loader = new EmbeddedMicroLoader(activity, prepared, jit, this);
 			loader.setConfiguration(prepared.profile);
 			if (!loader.init()) {
 				throw new IllegalStateException("MIDlet configuration was not created");
@@ -290,6 +291,10 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 		} catch (Throwable error) {
 			fail(error);
 		}
+	}
+
+	boolean canAdvanceFrame() {
+		return state == State.RUNNING && visible && lifecycleGate.acceptsOutput();
 	}
 
 	public boolean supportsSaveStates() {
@@ -844,7 +849,7 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 		}
 	}
 
-	private void fail(Throwable error) {
+	void fail(Throwable error) {
 		if (isTerminal()) {
 			return;
 		}

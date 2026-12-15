@@ -241,8 +241,14 @@ Java_javax_microedition_shell_PrivateMidlet_frame(JNIEnv *env, jclass cls, jlong
     jsize count = (*env)->GetArrayLength(env, pixels);
     if (!screen || screen->format != NJ_PIXFMT_ARGB8888 ||
         screen->stride != screen->width * 4 || screen->width * screen->height != count) return -1;
-    (*env)->SetIntArrayRegion(env, pixels, 0, count, (const jint *)screen->pixels);
-    return 1;
+    // Compare against the existing Java framebuffer. Never pin it across VM execution.
+    size_t bytes = (size_t)count * sizeof(jint);
+    jint *previous = (*env)->GetPrimitiveArrayCritical(env, pixels, NULL);
+    if (!previous) return -1;
+    int changed = memcmp(previous, screen->pixels, bytes) != 0;
+    if (changed) memcpy(previous, screen->pixels, bytes);
+    (*env)->ReleasePrimitiveArrayCritical(env, pixels, previous, changed ? 0 : JNI_ABORT);
+    return changed ? 1 : 2; // VmCanvas.UNCHANGED
 }
 
 // Canvas sends MIDP codes. NanoJ2ME's input layer accepts physical key IDs.

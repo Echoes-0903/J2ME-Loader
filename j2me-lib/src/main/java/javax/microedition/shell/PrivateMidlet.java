@@ -17,16 +17,12 @@ import javax.microedition.midlet.MIDlet;
 
 /** The guest owns its MIDlet and displayables. This host Canvas shares the existing event/output path. */
 final class PrivateMidlet extends MIDlet {
-	interface Failure {
-		void report(Throwable error);
-	}
-
 	private final Handler main = new Handler(Looper.getMainLooper());
 	private final Handler midletThread = new Handler(Looper.myLooper());
 	private final File jar;
 	private final String mainClass;
 	private final boolean jit;
-	private final Failure failure;
+	private final J2meSession session;
 	private final VmCanvas canvas = new VmCanvas();
 	private final Runnable repaint = canvas::repaint;
 
@@ -54,11 +50,11 @@ final class PrivateMidlet extends MIDlet {
 		return true;
 	}
 
-	PrivateMidlet(File jar, String mainClass, boolean jit, Failure failure) {
+	PrivateMidlet(File jar, String mainClass, boolean jit, J2meSession session) {
 		this.jar = jar;
 		this.jit = jit;
 		this.mainClass = mainClass.replace('.', '/');
-		this.failure = failure;
+		this.session = session;
 	}
 
 	@Override
@@ -82,6 +78,7 @@ final class PrivateMidlet extends MIDlet {
 			throw new IllegalStateException("Guest startApp failed");
 		}
 		running = true;
+		canvas.lastOutput = null;
 		Display.getDisplay(this).setCurrent(canvas);
 		canvas.repaint();
 	}
@@ -112,10 +109,16 @@ final class PrivateMidlet extends MIDlet {
 			return PrivateMidlet.this;
 		}
 
-		// showExternal repaints before the lifecycle gate opens. Keep the saved pixels
-		// until the session actually forwards a frame to the host.
-		void framePublished() {
-			restoredFrame = false;
+		// Paint and external delivery run in the same LCDUI event.
+		private static final int UNCHANGED = 2;
+		private ExternalVideoOutput lastOutput;
+		private boolean changed;
+		boolean frameReady;
+
+		boolean shouldPublish(ExternalVideoOutput output) {
+			boolean publish = changed || lastOutput != output;
+			lastOutput = output;
+			return publish;
 		}
 
 		private final int[] pixels = new int[getWidth() * getHeight()];
@@ -127,7 +130,8 @@ final class PrivateMidlet extends MIDlet {
 		@Override
 		protected void paint(Graphics g) {
 			synchronized (PrivateMidlet.this) {
-				if (!running) return;
+				frameReady = false;
+				if (!running || !session.canAdvanceFrame()) return;
 				// Budget the VM work inside the frame interval. A late frame starts a new
 				// interval on its next paint, without accumulating catch-up requests.
 				long nextFrame = SystemClock.uptimeMillis() + 16;
@@ -136,13 +140,16 @@ final class PrivateMidlet extends MIDlet {
 				if (result <= 0) {
 					destroyApp(true);
 					if (result == 0) main.post(PrivateMidlet.this::notifyDestroyed);
-					else main.post(() -> failure.report(new IllegalStateException("Guest frame failed")));
+					else main.post(() -> session.fail(new IllegalStateException("Guest frame failed")));
 					return;
 				}
 				midletThread.removeCallbacks(repaint);
 				midletThread.postAtTime(repaint, nextFrame);
+				changed = result != UNCHANGED || lastOutput == null;
+				restoredFrame = false;
 			}
-			g.drawRGB(pixels, 0, getWidth(), 0, 0, getWidth(), getHeight(), false);
+			if (changed) g.drawRGB(pixels, 0, getWidth(), 0, 0, getWidth(), getHeight(), false);
+			frameReady = true;
 		}
 
 		@Override protected void keyPressed(int key) { send(1, key, 0, 0); }
