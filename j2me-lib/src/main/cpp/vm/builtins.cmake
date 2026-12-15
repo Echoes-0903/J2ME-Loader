@@ -1,0 +1,119 @@
+function(adapt_builtin unit)
+    set(original "${nano}/src/${unit}.c")
+    get_filename_component(name "${original}" NAME)
+    list(REMOVE_ITEM runtime "${original}")
+    file(READ "${original}" source)
+    set(i 1)
+    while(i LESS ARGC)
+        set(before "${ARGV${i}}")
+        math(EXPR i "${i}+1")
+        string(REPLACE "${before}" "${ARGV${i}}" adapted "${source}")
+        if(adapted STREQUAL source)
+            message(FATAL_ERROR "NanoJ2ME adaptation needs review in ${unit}: ${before}")
+        endif()
+        set(source "${adapted}")
+        math(EXPR i "${i}+1")
+    endwhile()
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/android_${name}" "${source}")
+    list(APPEND runtime "${CMAKE_CURRENT_BINARY_DIR}/android_${name}")
+    set(runtime "${runtime}" PARENT_SCOPE)
+endfunction()
+
+# Register M3G names immediately, but let the snapshot loader assign saved
+# static slots before linking any classes absent from older snapshots.
+adapt_builtin(core/nj_builtins
+    [=[if (c && c->state < NJ_CLASS_LINKED) {]=]
+    [=[if (c && c->state < NJ_CLASS_LINKED && strncmp(c->name, "javax/microedition/m3g/", sizeof("javax/microedition/m3g/") - 1) != 0) {]=])
+adapt_builtin(core/nj_lib_system
+    [=[    if (nj_m3g_late_init(vm) != NJ_OK) {
+        return NJ_ERR;
+    }]=] "")
+
+# IMPLICIT lists may override SELECT_COMMAND via setSelectCommand.
+adapt_builtin(midp/nj_lib_lcdui
+    [=[nj_ref sel = rgets(vm, NJ_C_LIST, "SELECT_COMMAND", D_CMD);]=]
+    [=[nj_ref sel = rget(vm, d, NJ_C_LIST, "lsSelect", D_CMD);]=])
+
+# Loader.load(String) may refer directly to a texture. Reuse the existing
+# external-image path and return the single Image2D as an Object3D array.
+adapt_builtin(midp/nj_lib_m3g
+    [=[nj_status st = m3g_build_objects(vm, (const nj_u1 *)data, len, cname, ret);]=]
+    [=[if ((len >= 8 && !memcmp(data, "\211PNG\r\n\032\n", 8)) ||
+            (len >= 2 && !memcmp(data, "\377\330", 2))) {
+            nj_host_free(vm, data);
+            nj_ref image;
+            nj_status st = m3g_external_image(vm, NULL, cname, &image);
+            if (st != NJ_OK) return st;
+            nj_u4 mark = nj_root_mark(vm);
+            nj_root(vm, image);
+            ret->r = nj_object_array_new(vm, NJ_C_O3D, 1);
+            if (ret->r) nj_array_set_ref(ret->r, 0, image);
+            nj_root_release(vm, mark);
+            return ret->r ? NJ_OK : nj_throw_oom(vm);
+        }
+        nj_status st = m3g_build_objects(vm, (const nj_u1 *)data, len, cname, ret);]=]
+
+    # A MorphingMesh extends Mesh with a count and (VertexBuffer, weight)
+    # pairs. Keep the references contiguous for the root scan, and the float
+    # bits in the unused tail of refs, as in the VertexBuffer decoder.
+    "case NJ_M3G_T_MESH:"
+    [=[case 15u: /* MorphingMesh */
+    case NJ_M3G_T_MESH:]=]
+    [=[len == base + 14u + 8u * nsub) {]=]
+    [=[len >= base + 14u + 8u * nsub) {
+                    nj_u4 end = base + 14u + 8u * nsub;
+                    nj_u4 targets = 0;
+                    if (type == 15u) {
+                        if (len - end < 4u) break;
+                        targets = le32(data + end);
+                        if (targets > NJ_M3G_MAX_REFS / 2u - nsub ||
+                            len - end != 4u + targets * 8u) break;
+                    } else if (end != len) break;]=]
+    [=[out->nrefs = 2u * nsub;
+                        out->decoded = 1u;]=]
+    [=[out->nrefs = 2u * nsub;
+                        out->c = targets;
+                        for (k = 0; k < targets; k++) {
+                            out->refs[out->nrefs++] = le32(data + end + 4u + k * 8u);
+                            out->refs[NJ_M3G_MAX_REFS - 1u - k] = le32(data + end + 8u + k * 8u);
+                        }
+                        out->decoded = 1u;]=]
+    "objs[i].type != NJ_M3G_T_MESH &&"
+    "objs[i].type != NJ_M3G_T_MESH && objs[i].type != 15u &&"
+    "objs[i].type == NJ_M3G_T_MESH ||"
+    "objs[i].type == NJ_M3G_T_MESH || objs[i].type == 15u ||"
+    [=[        if (objs[i].type == NJ_M3G_T_SKINNED_MESH) {
+            const nj_m3g_fields *f]=]
+    [=[        if (objs[i].type == 15u) {
+            const nj_m3g_fields *f = &objs[i].fields;
+            nj_ref targets = nj_object_array_new(vm, NJ_C_VBUF, f->c);
+            if (!targets) return nj_throw_oom(vm);
+            nj_rput(vm, mesh, m3g_fof(vm, NJ_C_MORPH, "_nj_morphs", "[L" NJ_C_VBUF ";"), targets);
+            nj_ref weights = nj_array_new(vm, "F", f->c);
+            if (!weights) return nj_throw_oom(vm);
+            nj_rput(vm, mesh, m3g_fof(vm, NJ_C_MORPH, "_nj_weights", "[F"), weights);
+            nj_iput(vm, mesh, m3g_fof(vm, NJ_C_MORPH, "_nj_nmorph", "I"), f->c);
+            for (k = 0; k < f->c; k++) {
+                nj_array_set_ref(targets, k, m3g_resolve_ref(vm, arr, nobj, mesh,
+                    f->refs[2u * nsub + k], mode));
+                memcpy((float *)nj_array_data(weights) + k, &f->refs[NJ_M3G_MAX_REFS - 1u - k], 4);
+            }
+        }
+        if (objs[i].type == NJ_M3G_T_SKINNED_MESH) {
+            const nj_m3g_fields *f]=]
+
+    # Match the ART loader: emit unreferenced objects in file order.
+    [=[        if (world) {
+            nj_array_set_ref(roots, at++, nj_array_get_ref(arr, world));
+        }]=] ""
+    "if (!o || i + 1u == world || (!fallback" "if (!o || (!fallback"
+
+    # GL_COLOR_MATERIAL replaces both ambient and diffuse with vertex
+    # colour. Start the software renderer's modulation from white.
+    [=[if (vr > 0.0f || vg > 0.0f || vb > 0.0f) {
+            mod[0] = vr; mod[1] = vg; mod[2] = vb;
+        }]=]
+    [=[mod[0] = vr; mod[1] = vg; mod[2] = vb;]=]
+    [=[r.lit = (mat != 0 && r.nrm != NULL && r.ncomp >= 3 && r.nlights > 0);]=]
+    [=[r.lit = (mat != 0 && r.nrm != NULL && r.ncomp >= 3 && r.nlights > 0);
+    if (r.lit && r.vcolor) r.amb = r.dif = 0xffffffffu;]=])

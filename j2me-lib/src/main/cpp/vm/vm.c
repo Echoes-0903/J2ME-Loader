@@ -41,7 +41,11 @@ static void code_free(void *ud, void *code, nj_size size) {
     munmap(code, size);
 }
 
-static void log_jit(nj_vm *vm) {
+static void log_stats(nj_vm *vm) {
+    if (vm->m3g_renders) {
+        __android_log_print(ANDROID_LOG_DEBUG, "J2meVm", "M3G render calls=%llu",
+                            (unsigned long long)vm->m3g_renders);
+    }
     nj_jit_stats stats;
     if (nj_jit_get_stats(vm, &stats)) {
         __android_log_print(ANDROID_LOG_DEBUG, "J2meVm",
@@ -85,7 +89,7 @@ static void log_message(void *ud, int level, const char *message) {
 
 static void dispose(JNIEnv *env, Runtime *runtime) {
     if (!runtime) return;
-    if (runtime->vm) log_jit(runtime->vm);
+    if (runtime->vm) log_stats(runtime->vm);
     if (runtime->app) nj_app_close(runtime->vm, runtime->app);
     if (runtime->vm) nj_vm_destroy(runtime->vm);
     if (runtime->jar) (*env)->DeleteGlobalRef(env, runtime->jar);
@@ -138,6 +142,16 @@ fail:
     return NULL;
 }
 
+// Older saves have no M3G static slots. Append them only after the original
+// classes have been linked and verified. New saves already include the slots.
+static int link_m3g(nj_vm *vm) {
+    for (int i = 0; i < nj_lib_m3g_class_count; i++) {
+        nj_class *c = nj_class_find(vm, nj_lib_m3g_classes[i].name);
+        if (!c || nj_class_link(vm, c) != NJ_OK) return 0;
+    }
+    return nj_m3g_late_init(vm) == NJ_OK;
+}
+
 JNIEXPORT jlong JNICALL
 Java_javax_microedition_shell_PrivateMidlet_open(JNIEnv *env, jclass cls, jobject jar,
                                                 jstring name, jint width, jint height, jboolean touch,
@@ -148,6 +162,7 @@ Java_javax_microedition_shell_PrivateMidlet_open(JNIEnv *env, jclass cls, jobjec
     (*env)->ReleaseStringUTFChars(env, fs_dir, path);
     if (!runtime) return 0;
     nj_vm *vm = runtime->vm;
+    if (!link_m3g(vm)) goto fail;
     const char *class_name = (*env)->GetStringUTFChars(env, name, NULL);
     if (!class_name) goto fail;
     nj_vm_set_halt_after_ms(vm, 2000);
@@ -164,15 +179,19 @@ fail:
 
 static jboolean lifecycle(Runtime *runtime, jboolean pause) {
     nj_vm *vm = runtime->vm;
+    // A host menu suspends the VM at its current frame. Calling pauseApp
+    // here can discard the level before the host asks us to save it.
+    if (pause) {
+        freeze(runtime);
+        return JNI_TRUE;
+    }
     thaw(runtime);
-    // A running snapshot loaded under the pause menu needs no extra startApp.
-    if (!pause && !runtime->guest_paused) return JNI_TRUE;
+    // Older snapshots may have already delivered pauseApp to the MIDlet.
+    if (!runtime->guest_paused) return JNI_TRUE;
     nj_vm_set_halt_after_ms(vm, 2000);
-    nj_status status = nj_call(vm, vm->app, NJ_C_MIDLET, pause ? "pauseApp" : "startApp",
-                               "()V", NULL, NULL);
+    nj_status status = nj_call(vm, vm->app, NJ_C_MIDLET, "startApp", "()V", NULL, NULL);
     if (nj_vm_set_halt_after_ms(vm, 0) || status != NJ_OK) return JNI_FALSE;
-    runtime->guest_paused = pause;
-    if (pause) freeze(runtime);
+    runtime->guest_paused = 0;
     return JNI_TRUE;
 }
 
@@ -309,7 +328,8 @@ Java_javax_microedition_shell_PrivateMidlet_restore(JNIEnv *env, jclass cls, jlo
     next->guest_paused = data[0];
     int rc = nj_vm_load_mem(vm, (const nj_u1 *)data + 1 + bytes, size);
     (*env)->ReleaseByteArrayElements(env, state, data, JNI_ABORT);
-    if (rc != NJ_OK || !snapshot_ready(vm) || vm->screen.stride * vm->screen.height != bytes)
+    if (rc != NJ_OK || !link_m3g(vm) || !snapshot_ready(vm) ||
+        vm->screen.stride * vm->screen.height != bytes)
         goto fail;
 
     set_touch(vm, touch);
