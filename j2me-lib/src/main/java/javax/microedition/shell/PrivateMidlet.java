@@ -127,6 +127,7 @@ final class PrivateMidlet extends MIDlet {
 
 		// Paint and external delivery run in the same LCDUI event.
 		private static final int UNCHANGED = 2;
+		private static final int GL_FRAME = 3;
 		private static final int TICKS_PER_SECOND = 60;
 		private long wakeAt;
 		private long nextTick; // uptimeMillis * TICKS_PER_SECOND
@@ -142,6 +143,22 @@ final class PrivateMidlet extends MIDlet {
 			if (!changed && lastOutput == output) return;
 			lastOutput = output;
 			if (output == null) return;
+			if (glFrame) {
+				synchronized (PrivateMidlet.this) {
+					if (handle == 0 || restoredFrame) return;
+					int texture = acquireFrame(handle);
+					boolean consumed = false;
+					try {
+						consumed = texture != 0 && output.onGlFrame(texture, getWidth(), getHeight());
+					} catch (NoSuchMethodError legacy) {
+						// API 2 hosts predating the optional GL callback.
+					} finally {
+						releaseFrame(handle, pixels, consumed);
+					}
+					if (consumed) return;
+					glFrame = false;
+				}
+			}
 			if (direct) {
 				try {
 					if (output.onXrgbFrame(pixels, getWidth(), getHeight())) return;
@@ -160,6 +177,7 @@ final class PrivateMidlet extends MIDlet {
 		// The snapshot also serves as the previous frame for exact duplicate detection.
 		private final ByteBuffer pixels = ByteBuffer.allocateDirect(getWidth() * getHeight() * 4)
 				.order(ByteOrder.nativeOrder());
+		private boolean glFrame;
 		private boolean direct = true;
 		private int[] colors;
 
@@ -200,6 +218,7 @@ final class PrivateMidlet extends MIDlet {
 						int delay = result >>> 2;
 						wakeAt = delay > 0 ? SystemClock.uptimeMillis() + delay : 0;
 						result &= 3;
+						if (result != UNCHANGED) glFrame = result == GL_FRAME;
 					}
 				}
 				if (result <= 0) {
@@ -216,7 +235,7 @@ final class PrivateMidlet extends MIDlet {
 					midletThread.postAtTime(repaint, nextFrame);
 				}
 				if (advance && session.vmUi != null) session.vmUi.refresh(handle, false);
-				changed = (result == 1 || lastOutput == null)
+				changed = (result != UNCHANGED || lastOutput == null)
 						&& (session.vmUi == null || !session.vmUi.visible());
 				restoredFrame = false;
 			}
@@ -237,6 +256,8 @@ final class PrivateMidlet extends MIDlet {
 	private static native long open(ByteBuffer jar, String name, int width, int height, boolean touch, boolean jit, boolean gpu, String fsDir);
 	private static native boolean lifecycle(long handle, boolean pause);
 	private static native void close(long handle);
+	private static native int acquireFrame(long handle);
+	private static native void releaseFrame(long handle, ByteBuffer pixels, boolean consumed);
 	private static native int frame(long handle, ByteBuffer pixels, boolean touch);
 	private static native void input(long handle, int phase, int key, int x, int y);
 }

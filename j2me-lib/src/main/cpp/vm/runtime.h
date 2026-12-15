@@ -16,6 +16,7 @@ typedef struct {
     nj_port port;
     struct M3gGpu *gpu;
     int gpu_disabled;
+    nj_ref gpu_canvas;
     int rendering;
     nj_vm *vm;
     nj_app *app;

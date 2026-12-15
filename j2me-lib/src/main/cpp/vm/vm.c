@@ -256,6 +256,7 @@ Java_javax_microedition_shell_PrivateMidlet_frame(JNIEnv *env, jclass cls, jlong
     // and scheduling, but still return before the host lifecycle timeout (5 s).
     nj_vm_set_halt_after_ms(vm, 4000);
     set_touch(vm, touch);
+    if (runtime->gpu) runtime->gpu->presented = 0;
     android_jit_begin_frame(vm);
     runtime->rendering = 1;
     nj_status status = nj_midp_frame(vm);
@@ -274,10 +275,41 @@ Java_javax_microedition_shell_PrivateMidlet_frame(JNIEnv *env, jclass cls, jlong
     void *previous = (*env)->GetDirectBufferAddress(env, pixels);
     if (!previous || !screen || screen->format != NJ_PIXFMT_ARGB8888 ||
         screen->stride != screen->width * 4 || screen->stride * screen->height != bytes) return -1;
-    int changed = memcmp(previous, screen->pixels, bytes) != 0;
+    M3gGpu *gpu = runtime->gpu;
+    if (gpu && gpu->failed) return -1;
+    if (gpu && gpu->texture) {
+        gpu->delivered = 1;
+        return (idle_ms(vm) << 2) | (gpu->presented ? 3 : 2);
+    }
+    int changed = (gpu && gpu->delivered) || memcmp(previous, screen->pixels, bytes) != 0;
+    if (gpu) gpu->delivered = 0;
     if (changed) memcpy(previous, screen->pixels, bytes);
     // A changed frame can also leave every guest thread asleep.
     return (idle_ms(vm) << 2) | (changed ? 1 : 2);
+}
+
+JNIEXPORT jint JNICALL
+Java_javax_microedition_shell_PrivateMidlet_acquireFrame(JNIEnv *env, jclass cls, jlong handle) {
+    M3gGpu *g = ((Runtime *)handle)->gpu;
+    return g && g->texture && bind_gpu(g) ? (jint)g->texture : 0;
+}
+
+JNIEXPORT void JNICALL
+Java_javax_microedition_shell_PrivateMidlet_releaseFrame(JNIEnv *env, jclass cls, jlong handle,
+                                                        jobject pixels, jboolean consumed) {
+    Runtime *rt = (Runtime *)handle;
+    M3gGpu *g = rt->gpu;
+    if (!g) return;
+    if (!consumed) {
+        g->cpu_only = 1;
+        android_observe(rt->vm);
+        read_screen(g);
+        nj_surface *screen = &rt->vm->screen;
+        memcpy((*env)->GetDirectBufferAddress(env, pixels), screen->pixels,
+               (size_t)screen->height * screen->stride);
+        g->delivered = 0;
+    } else g->frames++;
+    detach_gpu(g);
 }
 
 // Canvas sends MIDP codes. NanoJ2ME's input layer accepts physical key IDs.
@@ -341,6 +373,15 @@ Java_javax_microedition_shell_PrivateMidlet_snapshot(JNIEnv *env, jclass cls, jl
     Runtime *runtime = (Runtime *)handle;
     nj_vm *vm = runtime->vm;
     if (!snapshot_ready(vm)) return NULL;
+    M3gGpu *gpu = runtime->gpu;
+    if (gpu) {
+        android_observe(vm);
+        if (gpu->texture) {
+            if (!bind_gpu(gpu) || !android_read_screen(gpu->backend)) gpu->failed = 1;
+        }
+        detach_gpu(gpu);
+        if (gpu->failed) return NULL;
+    }
     nj_u1 *blob = NULL;
     nj_size size = 0;
     if (!android_media_sync(vm)) return NULL;

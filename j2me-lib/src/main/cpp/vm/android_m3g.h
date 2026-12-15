@@ -1,6 +1,7 @@
 #pragma once
 
 #include <EGL/egl.h>
+#include "android_canvas.h"
 #include <nj2me/nj_gfx_gles2.h>
 
 typedef struct M3gGpu {
@@ -8,7 +9,12 @@ typedef struct M3gGpu {
     EGLContext context;
     EGLSurface surface;
     nj_gles2 *backend;
+    nj_surface canvas;
+    unsigned texture, frames;
+    int kept, changed, presented, delivered, cpu_only, failed;
 } M3gGpu;
+
+unsigned android_readbacks(nj_gles2 *s);
 
 static int m3g_current(void *ud) {
     return eglGetCurrentContext() == ((M3gGpu *)ud)->context;
@@ -25,6 +31,7 @@ static void m3g_destroy(Runtime *rt) {
         eglDestroyContext(g->display, g->context);
     }
     if (g->backend) {
+        __android_log_print(ANDROID_LOG_INFO, "J2meVm", "GL frames=%u readbacks=%u", g->frames, android_readbacks(g->backend));
         nj_gles2_stats stats;
         nj_gles2_get_stats(g->backend, &stats);
         __android_log_print(ANDROID_LOG_INFO, "J2meVm", "M3G GLES triangles=%llu batches=%llu declines=%llu",
@@ -36,6 +43,7 @@ static void m3g_destroy(Runtime *rt) {
     if (g->display) eglTerminate(g->display);
     free(g);
     rt->gpu = NULL;
+    rt->gpu_canvas = NULL;
 }
 
 static int m3g_open(M3gGpu *g) {
@@ -59,7 +67,8 @@ static int m3g_open(M3gGpu *g) {
 // NanoJ2ME journals compatible packets and replays declined lists in software.
 void android_m3g_begin(nj_vm *vm) {
     Runtime *rt = vm->port->ud;
-    if (rt->gpu_disabled || !rt->rendering || eglGetCurrentContext() != EGL_NO_CONTEXT) return;
+    if (rt->gpu_disabled || !rt->rendering ||
+        (eglGetCurrentContext() != EGL_NO_CONTEXT && (!rt->gpu || !m3g_current(rt->gpu)))) return;
     M3gGpu *g = rt->gpu;
     if (!g) {
         rt->gpu = g = calloc(1, sizeof(*g));
@@ -89,29 +98,159 @@ fail:
     rt->gpu_disabled = 1;
 }
 
+void *android_owner(nj_gles2 *);
+int android_keep(nj_gles2 *, nj_surface *, nj_u4 *);
+int android_covers(nj_gles2 *, int, int, int, int);
+int android_fill(nj_gles2 *, const nj_gfx *, int, int, int, int);
+int android_sprite(nj_gles2 *, const nj_gfx *, const nj_gfx_blit *);
+unsigned android_compose(nj_gles2 *, nj_surface *);
+int android_read_screen(nj_gles2 *);
+
+static int bind_gpu(M3gGpu *g) {
+    return m3g_current(g) || eglMakeCurrent(g->display, g->surface, g->surface, g->context);
+}
+
+static void detach_gpu(M3gGpu *g) {
+    if (g && m3g_current(g)) eglMakeCurrent(g->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+}
+
+void android_observe(nj_vm *vm) {
+    Runtime *rt = vm->port->ud;
+    if (!rt->gpu_canvas) return;
+    M3gGpu *g = rt->gpu;
+    nj_u4 count;
+    if (!bind_gpu(g) || nj_gles2_triangles_end(g->backend, &count) != NJ_GFX_ACCEL_DONE) g->failed = 1;
+    rt->gpu_canvas = NULL;
+    if (!rt->rendering) detach_gpu(g);
+}
+
+void android_clear(nj_vm *vm, nj_surface *surf, int x, int y, int right, int bottom) {
+    Runtime *rt = vm->port->ud;
+    if (!rt->gpu_canvas) return;
+    M3gGpu *g = rt->gpu;
+    if (surf->pixels == g->canvas.pixels && android_covers(g->backend, x, y, right, bottom)) {
+        nj_gles2_triangles_abort(g->backend);
+        rt->gpu_canvas = NULL;
+    } else
+        android_observe(vm);
+}
+
+static int keep_canvas(void *ud, nj_u4 *submitted) {
+    M3gGpu *g = android_owner(ud);
+    if (android_keep(g->backend, &g->canvas, submitted)) {
+        g->kept = g->changed = 1;
+        return NJ_GFX_ACCEL_DONE;
+    }
+    return nj_gles2_triangles_end(g->backend, submitted);
+}
+
+static int sprite(void *ud, const nj_gfx *gfx, const nj_gfx_blit *b) {
+    Runtime *rt = ud;
+    M3gGpu *g = rt->gpu;
+    int drawn = android_sprite(g->backend, gfx, b);
+    if (drawn < 0) android_observe(rt->vm);
+    g->changed = 1;
+    return drawn > 0 ? NJ_GFX_ACCEL_DONE : NJ_GFX_ACCEL_DECLINE;
+}
+
+static int canvas_fill(void *ud, const nj_gfx *gfx, int x, int y, int w, int h) {
+    Runtime *rt = ud;
+    int drawn = android_fill(rt->gpu->backend, gfx, x, y, w, h);
+    if (drawn < 0) android_observe(rt->vm);
+    rt->gpu->changed = 1;
+    return drawn > 0 ? NJ_GFX_ACCEL_DONE : NJ_GFX_ACCEL_DECLINE;
+}
+
+void android_accelerate(nj_vm *vm, nj_gfx *gfx) {
+    static const nj_gfx_accel accel = {NJ_GFX_ACCEL_VERSION, canvas_fill, sprite};
+    Runtime *rt = vm->port->ud;
+    if (rt->rendering && gfx->surf->pixels == rt->gpu->canvas.pixels && bind_gpu(rt->gpu))
+        nj_gfx_set_accel(gfx, &accel, rt);
+    else
+        android_observe(vm);
+}
+
+int android_glyphs(nj_gles2 *, nj_gfx *, const nj_u2 *, int, int, int, int);
+
+void android_draw_text(nj_vm *vm, nj_gfx *gfx, const nj_u2 *text, int len, int x, int y, int anchor) {
+    Runtime *rt = vm->port->ud;
+    if (rt->gpu_canvas) {
+        if (android_glyphs(rt->gpu->backend, gfx, text, len, x, y, anchor)) {
+            rt->gpu->changed = 1;
+            return;
+        }
+        android_observe(vm);
+        nj_gfx_set_accel(gfx, NULL, NULL);
+    }
+    nj_gfx_draw_text(gfx, text, len, x, y, anchor);
+}
+
+static void read_screen(M3gGpu *g) {
+    if (!g->texture) return;
+    if (!bind_gpu(g) || !android_read_screen(g->backend)) g->failed = 1;
+    g->texture = 0;
+}
+
+void android_cpu_screen(nj_vm *vm) {
+    Runtime *rt = vm->port->ud;
+    if (!rt->gpu) return;
+    read_screen(rt->gpu);
+    if (!rt->rendering) detach_gpu(rt->gpu);
+}
+
+int android_present(nj_vm *vm, int video) {
+    Runtime *rt = vm->port->ud;
+    M3gGpu *g = rt->gpu;
+    if (!g) return 0;
+    if (rt->rendering && rt->gpu_canvas && !video && rt->gpu_canvas == android_canvas(vm)) {
+        if (!g->changed && g->texture) return 1;
+        if (bind_gpu(g)) {
+            unsigned texture = android_compose(g->backend, &vm->screen);
+            if (texture) {
+                g->texture = texture;
+                g->changed = 0;
+                g->presented = 1;
+                return 1;
+            }
+        }
+    }
+    android_observe(vm);
+    read_screen(g);
+    return 0;
+}
+
 int android_last_begin(void *ud, const nj_gfx_triangles_session *session);
 int android_last_list(void *ud, const nj_gfx_triangles_list *list, nj_u4 *submitted);
 
 void android_m3g_release(nj_vm *vm) {
     Runtime *rt = vm->port->ud;
     if (!rt->port.gfx_triangles_list) return;
-    // Only releaseTarget opens a resident session. The journal keeps the
-    // packets for replay until a CPU observer or m3g_end needs the pixels.
+    // Let the journal handle declines before taking ownership of the
+    // completed colour attachment. Non-Canvas targets keep normal readback.
     rt->port.gfx_triangles_begin = android_last_begin;
     rt->port.gfx_triangles_list_trusted = android_last_list;
     nj_m3g_pump(vm);
     rt->port.gfx_triangles_begin = NULL;
+    M3gGpu *g = rt->gpu;
+    nj_ref buf = vm->paint_active && !g->cpu_only && nj_m3g_pending(vm) ? android_canvas(vm) : NULL;
+    if (buf && nj_midp_surface(vm, buf, &g->canvas) && g->canvas.width == vm->screen.width &&
+        g->canvas.height == vm->screen.height) {
+        g->kept = 0;
+        rt->port.gfx_triangles_end = keep_canvas;
+        nj_m3g_flush_why(vm, NJ_M3G_FLUSH_PRESENT);
+        rt->port.gfx_triangles_end = nj_gles2_triangles_end;
+        if (g->kept) rt->gpu_canvas = buf;
+    }
     rt->port.gfx_triangles_list_trusted = nj_gles2_triangles_list_trusted;
 }
 
 static void m3g_end(Runtime *rt) {
     nj_port *p = &rt->port;
-    if (!p->gfx_triangles) return;
-    nj_m3g_flush(rt->vm);
+    if (p->gfx_triangles) nj_m3g_flush_why(rt->vm, NJ_M3G_FLUSH_PRESENT);
     p->gfx_triangles = NULL;
     p->gfx_triangles_list = NULL;
     p->gfx_triangles_list_trusted = NULL;
     p->gfx_triangles_end = NULL;
     p->gfx_triangles_abort = NULL;
-    eglMakeCurrent(rt->gpu->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    detach_gpu(rt->gpu);
 }

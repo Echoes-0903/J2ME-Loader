@@ -23,6 +23,12 @@ public interface ExternalVideoOutput {
 		return false;
 	}
 
+	/** Borrowed GL_TEXTURE_2D in the calling thread's current EGL context.
+	 * Row zero is the top. Consume synchronously or return false for XRGB. */
+	default boolean onGlFrame(int texture, int width, int height) {
+		return false;
+	}
+
 	default void onVideoSizeChanged(int width, int height) {
 	}
 }

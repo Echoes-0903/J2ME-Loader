@@ -31,6 +31,22 @@ adapt_builtin(core/nj_lib_system
 
 # IMPLICIT lists may override SELECT_COMMAND via setSelectCommand.
 adapt_builtin(midp/nj_lib_lcdui
+    [=[#include "nj_midp.h"]=] [=[#include "nj_midp.h"
+#include "android_canvas.h"]=]
+    "void nj_midp_present(nj_vm *vm)" [=[nj_ref android_canvas(nj_vm *vm) {
+    nj_ref cur = nj_midp_current(vm);
+    if (!cur || !isa(vm, cur, NJ_C_CANVAS)) return NULL;
+    return rget(vm, cur, NJ_C_CANVAS, F_C_BUFFER, D_IMAGE);
+}
+
+void nj_midp_present(nj_vm *vm)]=]
+    "    video_active = nj_media_video_overlay(vm);"
+    [=[    video_active = nj_media_video_overlay(vm);
+    if (android_present(vm, video_active)) return;]=]
+    "            if (nj_midp_surface(vm, buf, &buf_surf)) {
+                nj_gfx blit;"
+    [=[            if (!android_present(vm, 0) && nj_midp_surface(vm, buf, &buf_surf)) {
+                nj_gfx blit;]=]
     # Graphics state setters never read or write pixels. Keep the journal
     # resident through clip, colour and transform changes.
     "static int gfx_load(nj_vm *vm," "static int gfx_load_state(nj_vm *vm,"
@@ -49,6 +65,34 @@ adapt_builtin(midp/nj_lib_lcdui
 NJFN(g_translate)"
     "NJFN(g_drawLine)" "#undef gfx_load
 NJFN(g_drawLine)"
+    # Only these LCDUI methods exclusively use the accelerator hooks.
+    "NJFN(g_fillRect)" [=[static int android_load(nj_vm *vm, nj_ref obj, nj_gfx *g, nj_surface *scratch)
+{
+    if (!((Runtime *)vm->port->ud)->gpu_canvas) return gfx_load(vm, obj, g, scratch);
+    if (!gfx_load_state(vm, obj, g, scratch)) return 0;
+    android_accelerate(vm, g);
+    return 1;
+}
+#define gfx_load android_load
+NJFN(g_fillRect)]=]
+    "NJFN(g_drawRoundRect)" "#undef gfx_load
+NJFN(g_drawRoundRect)"
+    "NJFN(g_drawString)" "#define gfx_load android_load
+NJFN(g_drawString)"
+    "    nj_gfx_draw_text(&g," "    android_draw_text(vm, &g,"
+    "NJFN(g_drawRGB)" "#undef gfx_load
+NJFN(g_drawRGB)"
+    # Explicit reads of a Canvas as a source image must see pending HUD draws.
+    "    px = nj_midp_image_pixels(vm, img);"
+    [=[    if (img == ((Runtime *)vm->port->ud)->gpu_canvas) android_observe(vm);
+    px = nj_midp_image_pixels(vm, img);]=]
+    "    d = nj_midp_current(vm);
+    if (!d) {
+        nj_surface_fill(scr,"
+    [=[    d = nj_midp_current(vm);
+    if (!d || !isa(vm, d, NJ_C_CANVAS)) android_cpu_screen(vm);
+    if (!d) {
+        nj_surface_fill(scr,]=]
     # Use the Item field for constructors, setLabel, and both renderers.
     [=[NJ_C_GAUGE, "gaLabel", D_STR]=] [=[NJ_C_ITEM, "itLabel", D_STR]=]
     [=[NJ_C_TEXTFIELD, "tfLabel", D_STR]=] [=[NJ_C_ITEM, "itLabel", D_STR]=]
@@ -247,7 +291,7 @@ static int nj_midp_pointer_inner(nj_vm *vm, int x, int y, int kind);]=]
 # bind invalidates it. Only intermediate lists need a second pass to export Z.
 file(READ "${nano}/src/port/gles2/nj_gfx_triangles_gles2.inc" triangles)
 adapt_builtin(port/gles2/nj_gfx_gles2
-    "struct nj_gles2 {" "struct nj_gles2 { int discard_depth;"
+    "struct nj_gles2 {" "struct nj_gles2 { int discard_depth; unsigned readbacks;"
     [=[#include "nj_gfx_triangles_gles2.inc"]=]
     "${triangles}
 int android_last_begin(void *ud, const nj_gfx_triangles_session *session) {
@@ -264,6 +308,10 @@ int android_last_list(void *ud, const nj_gfx_triangles_list *list, nj_u4 *submit
     s->discard_depth = 0;
     return rc;
 }"
+    # Count actual pixel transfers, excluding the one-time D24 capability test.
+    "s->gl.ReadPixels(0,0,x1-x0" "s->readbacks++;s->gl.ReadPixels(0,0,x1-x0"
+    "s->gl.ReadPixels(x-s->tri_session_x" "s->readbacks++;s->gl.ReadPixels(x-s->tri_session_x"
+    "s->gl.ReadPixels(f->x0" "s->readbacks++;s->gl.ReadPixels(f->x0"
     # The release session and stateless path share one streamed vertex buffer.
     "    GLuint *textures;" [=[    GLuint *textures, vertex_buffer;
     nj_u1 *texels;
@@ -351,6 +399,15 @@ static int triangles_run(]=]
 
 
 adapt_builtin(midp/nj_lib_m3g
+    [=[#include "nj_midp.h"]=] [=[#include "nj_midp.h"
+#include "android_canvas.h"]=]
+    "    m3g_flush_dbg_count(why," [=[    if (why == NJ_M3G_FLUSH_GFX || why == NJ_M3G_FLUSH_READBACK ||
+        why == NJ_M3G_FLUSH_SURF || why == NJ_M3G_FLUSH_OBSERVER)
+        android_observe(vm);
+    m3g_flush_dbg_count(why,]=]
+    "        int bpp = surface->format == NJ_PIXFMT_RGB565 ? 2 :"
+    [=[        android_clear(vm, surface, x0, y0, x1, y1);
+        int bpp = surface->format == NJ_PIXFMT_RGB565 ? 2 :]=]
     # The viewport is already captured in each packet.
     "    nj_m3g_pump(vm);    /* queued packets already carry their own clip rect */" ""
     # Unset Texture2D wrap fields are zero. Match the software sampler's
@@ -367,6 +424,7 @@ adapt_builtin(midp/nj_lib_m3g
     "    int hd = 0;
     if (r->vm->render_quality.scale"
     [=[    extern void android_m3g_begin(nj_vm *vm);
+    android_observe(r->vm);
     if (!r->vm->port->gfx_triangles) android_m3g_begin(r->vm);
     int hd = 0;
     if (r->vm->render_quality.scale]=]
@@ -781,6 +839,7 @@ static void nj_gc_mark_object(nj_vm *vm, nj_object *o);]=]
     runtime->reference_class = nj_class_lookup(vm, "java/lang/ref/Reference");
     runtime->marked_reference = 0;
     nj_gc_mark_roots(vm);
+    if (runtime->gpu_canvas) nj_gc_mark_ref(vm, runtime->gpu_canvas);
     if (runtime->marked_reference) nj_gc_clear_weak(vm);]=])
 
 adapt_builtin(gfx/nj_gfx
@@ -805,6 +864,11 @@ adapt_builtin(gfx/nj_gfx
 # Reuse the Graphics view for a run of built-in sprites. A Java paint
 # callback may change the clip, target or translation, so end the run there.
 adapt_builtin(midp/nj_lib_game
+    [=[#include "nj_midp.h"]=] [=[#include "nj_midp.h"
+#include "android_canvas.h"]=]
+    "        gc_blit(vm, buf, dst, x, y, x, y, w, h, 0, 0, dst->width,"
+    [=[        android_cpu_screen(vm);
+        gc_blit(vm, buf, dst, x, y, x, y, w, h, 0, 0, dst->width,]=]
     [=[NJFN(sprite_paint)
 {
     nj_ref self = NJ_THIS(args);
