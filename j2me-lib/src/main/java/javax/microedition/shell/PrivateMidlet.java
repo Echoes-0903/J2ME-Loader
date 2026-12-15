@@ -165,9 +165,15 @@ final class PrivateMidlet extends MIDlet {
 				long nextFrame = Math.max(now + 1000 / TICKS_PER_SECOND, nextTick / TICKS_PER_SECOND);
 				// Keep input callbacks ticking on the cached canvas while guest threads sleep.
 				int result = UNCHANGED;
-				if (now >= wakeAt) {
+				boolean advance = now >= wakeAt;
+				if (advance) {
 					result = restoredFrame ? 1 : frame(handle, pixels, hasPointerEvents());
-					wakeAt = result > UNCHANGED ? SystemClock.uptimeMillis() + result - UNCHANGED : 0;
+					// Positive results carry the next guest deadline above the two status bits.
+					if (result > 0) {
+						int delay = result >>> 2;
+						wakeAt = delay > 0 ? SystemClock.uptimeMillis() + delay : 0;
+						result &= 3;
+					}
 				}
 				if (result <= 0) {
 					destroyApp(true);
@@ -179,7 +185,7 @@ final class PrivateMidlet extends MIDlet {
 				// Align the nearest tick to a pending timer instead of missing it by a millisecond.
 				if (wakeAt > nextFrame && wakeAt - nextFrame <= 500 / TICKS_PER_SECOND) nextFrame = wakeAt;
 				midletThread.postAtTime(repaint, nextFrame);
-				if (session.vmUi != null) session.vmUi.refresh(handle, false);
+				if (advance && session.vmUi != null) session.vmUi.refresh(handle, false);
 				changed = (result == 1 || lastOutput == null)
 						&& (session.vmUi == null || !session.vmUi.visible());
 				restoredFrame = false;

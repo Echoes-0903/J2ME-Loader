@@ -271,7 +271,8 @@ Java_javax_microedition_shell_PrivateMidlet_frame(JNIEnv *env, jclass cls, jlong
     int changed = memcmp(previous, screen->pixels, bytes) != 0;
     if (changed) memcpy(previous, screen->pixels, bytes);
     (*env)->ReleasePrimitiveArrayCritical(env, pixels, previous, changed ? 0 : JNI_ABORT);
-    return changed ? 1 : 2 + idle_ms(vm); // VmCanvas.UNCHANGED + next wake delay
+    // A changed frame can also leave every guest thread asleep.
+    return (idle_ms(vm) << 2) | (changed ? 1 : 2);
 }
 
 // Canvas sends MIDP codes. NanoJ2ME's input layer accepts physical key IDs.

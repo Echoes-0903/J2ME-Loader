@@ -464,6 +464,26 @@ static const nj_builtin_method xf_methods[] = {
     [=[m3_set(vm,self,"_sx",w);m3_set(vm,self,"_sy",h);]=]
     [=[m3_set(vm,self,"_pw",w);m3_set(vm,self,"_ph",h);]=]
     [=[#include "nj_mascot_scene.inc"]=] "${mascot_scene}"
+    # Commands can flush mid-list. Reuse the field and buffer, but read
+    # the live count and refresh the array reference on growth.
+    "typedef struct m3_scene {"
+    "typedef struct m3_scene {
+    nj_field *count_field;
+    nj_ref queue_data;"
+    "    sc->vm = vm; sc->self = self;"
+    [=[    sc->vm = vm; sc->self = self;
+    sc->count_field = m3_field(vm, self, "_count", "I");
+    sc->queue_data = m3_ref(vm, self, "_queue", "[B");]=]
+    [=[(nj_u4)m3_get(vm, sc->self, "_count")]=]
+    "(nj_u4)nj_iget(vm, sc->self, sc->count_field)"
+    [=[    data = m3_buffer(vm, sc->self, "_queue", "[B", "B", (count+1u)*(nj_u4)sizeof(q));]=]
+    [=[    nj_u4 needed = (count+1u)*(nj_u4)sizeof(q);
+    if (nj_array_length(sc->queue_data) < needed)
+        sc->queue_data = m3_buffer(vm, sc->self, "_queue", "[B", "B", needed);
+    data = sc->queue_data;]=]
+    [=[m3_set(vm, sc->self, "_count", (nj_s4)count+1);]=]
+    "nj_iput(vm, sc->self, sc->count_field, (nj_s4)count+1);"
+
     [=[nj_u4 near_scale=sc->perspective?(nj_u4)sc->near_z:1u;]=]
     [=[nj_u4 near_scale=sc->perspective?(nj_u4)sc->near_z:1u;
         sc->kx = m3_get(vm, layout, sc->perspective ? "_pw" : "_width");
@@ -755,17 +775,18 @@ static int android_probe_candidate(nj_vm *vm, const nj_frame *fr, nj_u4 pc,
     ticket->entry = NULL;]=]
     # Leave hot sites retryable when this frame has spent its budget.
     # Cached code and allocation backoff take their usual paths.
-    "    return 0xffffffffu;"
-    "    return android_compile_full(jit) ? jit->code_methods[jit_method_bucket(m)] : 0xffffffffu;"
     "    if ((v & JIT_CELL_STATE_MASK) == JIT_CELL_READY) {"
-    "    if (android_compile_full(jit)) return 0;
-    if ((v & JIT_CELL_STATE_MASK) == JIT_CELL_READY) {"
+    "    if ((v & JIT_CELL_STATE_MASK) == JIT_CELL_READY) {
+        if (android_compile_full(jit)) return 0;"
+    "    if ((nj_u4)v + 1u < (nj_u4)NJ_JIT_HOT_THRESHOLD) {"
+    "    if ((nj_u4)v + 1u < android_heat_threshold(jit, pc)) {"
     "        e = jit_compile(jit, ticket->cell, fr->m, *pc);"
     "        nj_u4 started = android_compile_clock();
         e = jit_compile(jit, ticket->cell, fr->m, *pc);
         android_charge_compile(jit, started, e != NULL);"
     "    /* Probe-only mode records"
-    [=[    return android_probe_hot(vm, m, pc, budget, cell, ticket);
+    [=[    if (android_compile_full(jit)) return 0;
+    return android_probe_hot(vm, m, pc, budget, cell, ticket);
 }
 
 static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budget,
@@ -776,7 +797,7 @@ static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budg
     "    nj_u4 pc;" "    nj_u4 pc, last_use, receivers, arrays;
     nj_u1 hot_exit, streak;
     struct nj_jit_entry *links[NJ_JIT_MAX_EXITS];"
-    "    nj_u1 code_next[JIT_CODE_SETS];" "    nj_u4 clock, compile_ns, compiled_this_frame;"
+    "    nj_u1 code_next[JIT_CODE_SETS];" "    nj_u4 clock, compile_ns, compiled_this_frame, frame_start, reserve_ns;"
     "        const nj_jit_entry *e = &jit->entries[i];"
     [=[        nj_jit_entry *e = &jit->entries[i];
         if (e->method == remove->method) {

@@ -2,29 +2,45 @@
 
 #include <time.h>
 
-// Budget compiler work per VM tick, separately from the guest quantum.
-// Keep the last compilation intact even if it crosses the CPU time limit.
-void android_jit_begin_frame(nj_vm *vm) {
-    if (vm->jit) {
-        vm->jit->compile_ns = 0;
-        vm->jit->compiled_this_frame = 0;
-    }
-}
-
-static inline int android_compile_full(const struct nj_jit *jit) {
-    return jit->compiled_this_frame >= 16 || jit->compile_ns >= 500000u;
-}
-
 static inline nj_u4 android_compile_clock(void) {
     struct timespec ts;
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
     return (nj_u4)ts.tv_sec * 1000000000u + (nj_u4)ts.tv_nsec;
 }
 
+enum { BASE_COMPILE_NS = 500000u, LIGHT_TICK_NS = 8000000u, COMPILE_SLOTS = 16 };
+
+void android_jit_begin_frame(nj_vm *vm) {
+    struct nj_jit *jit = vm->jit;
+    if (!jit) return;
+    jit->frame_start = android_compile_clock();
+    jit->compile_ns = jit->compiled_this_frame = 0;
+    jit->reserve_ns = 0;
+}
+
+static inline int android_compile_full(const struct nj_jit *jit) {
+    return jit->compiled_this_frame >= COMPILE_SLOTS || jit->compile_ns >= BASE_COMPILE_NS + jit->reserve_ns;
+}
+
+// Warm method entries first. Keep the final slots and extra time for
+// them and for sites that reach the full threshold while waiting.
+static inline unsigned android_heat_threshold(const struct nj_jit *jit, nj_u4 pc) {
+    if (jit->stats.compiled_blocks >= NJ_JIT_CACHE_ENTRIES * 3 / 4 ||
+        android_compile_full(jit)) return NJ_JIT_HOT_THRESHOLD;
+    if (!pc) return NJ_JIT_HOT_THRESHOLD / 2;
+    if (jit->compile_ns >= BASE_COMPILE_NS || jit->compiled_this_frame >= COMPILE_SLOTS * 3 / 4)
+        return NJ_JIT_HOT_THRESHOLD;
+    return NJ_JIT_HOT_THRESHOLD * 3 / 4;
+}
+
 // Failed requests consume CPU time too. Count published blocks and
 // promotion attempts against the separate limit on code-cache work.
 static inline void android_charge_compile(struct nj_jit *jit, nj_u4 started, int block) {
-    jit->compile_ns += android_compile_clock() - started;
+    nj_u4 now = android_compile_clock();
+    jit->compile_ns += now - started;
+    // Recheck the elapsed tick CPU time after each compilation in the reserve.
+    if (jit->compile_ns >= BASE_COMPILE_NS)
+        jit->reserve_ns = now - jit->frame_start < LIGHT_TICK_NS ? BASE_COMPILE_NS : 0;
     jit->compiled_this_frame += block;
 }
 
@@ -120,7 +136,8 @@ static nj_u4 android_finish(uintptr_t result, nj_value *locals, nj_u4 budget, An
             from->hot_exit = which;
             from->streak = 0;
         }
-        if (!chain->promote && !android_compile_full(jit) && ++from->streak == 64)
+        if (!chain->promote && jit->compile_ns < BASE_COMPILE_NS &&
+            jit->compiled_this_frame < COMPILE_SLOTS && ++from->streak == 64)
             chain->promote = from;
     }
     chain->done += n;
