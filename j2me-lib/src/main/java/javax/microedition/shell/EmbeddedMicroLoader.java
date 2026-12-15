@@ -4,6 +4,7 @@ import android.content.Context;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -14,17 +15,26 @@ import ru.woesss.j2me.jar.Descriptor;
 
 /** Embedded loader variant that does not require the launcher application's ACRA setup. */
 final class EmbeddedMicroLoader extends MicroLoader {
-	private final File appDirectory;
+	private final J2meInstaller.PreparedApp app;
+	private final PrivateMidlet.Failure failure;
 
-	EmbeddedMicroLoader(Context context, String appPath) {
-		super(context, appPath);
-		appDirectory = new File(appPath);
+	EmbeddedMicroLoader(Context context, J2meInstaller.PreparedApp app, PrivateMidlet.Failure failure) {
+		super(context, app.directory.getAbsolutePath());
+		this.app = app;
+		this.failure = failure;
+	}
+
+	@Override
+	MIDlet loadMIDlet(String mainClass) throws ClassNotFoundException, InstantiationException,
+			IllegalAccessException, NoSuchMethodException, InvocationTargetException, IOException {
+		if (app.rawJar == null) return super.loadMIDlet(mainClass);
+		return new PrivateMidlet(app.rawJar, mainClass, failure);
 	}
 
 	@Override
 	LinkedHashMap<String, String> loadMIDletList() throws IOException {
-		Descriptor descriptor = new Descriptor(
-				new File(appDirectory, Config.MIDLET_MANIFEST_FILE), false);
+		Descriptor descriptor = app.rawJar != null ? app.descriptor :
+				new Descriptor(new File(app.directory, Config.MIDLET_MANIFEST_FILE), false);
 		Map<String, String> attributes = descriptor.getAttrs();
 		MIDlet.initProps(attributes);
 		LinkedHashMap<String, String> midlets = new LinkedHashMap<>();

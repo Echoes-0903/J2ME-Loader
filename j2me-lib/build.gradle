@@ -5,35 +5,35 @@ plugins {
 
 def j2mePublishedVersion = providers.gradleProperty('j2meVersion')
         .getOrElse('1.8.2-external-output-SNAPSHOT')
-def soundFontJni = layout.buildDirectory.dir('generated/soundfont/jniLibs')
-def soundFontAssets = layout.buildDirectory.dir('generated/soundfont/assets')
-def soundFontCmake = '3.22.1'
+def embeddedJni = layout.buildDirectory.dir('generated/embedded/jniLibs')
+def embeddedAssets = layout.buildDirectory.dir('generated/embedded/assets')
+def embeddedCmake = '3.22.1'
 def buildingPlugin = findProject(':j2me-plugin') != null
 
-def buildSoundFont = tasks.register('buildSoundFont') {
-    def source = layout.projectDirectory.dir('src/main/cpp/fluidsynth')
-    def nativeBuild = layout.buildDirectory.dir('soundfont-cmake')
+def buildEmbeddedNative = tasks.register('buildEmbeddedNative') {
+    def source = layout.projectDirectory.dir('src/main/cpp')
+    def nativeBuild = layout.buildDirectory.dir('embedded-cmake')
     inputs.dir(source)
-    inputs.property('cmakeVersion', soundFontCmake)
+    inputs.property('cmakeVersion', embeddedCmake)
     inputs.property('ndkVersion', providers.gradleProperty('j2meNdkVersion').getOrElse(libs.versions.ndk.get()))
-    outputs.dir(soundFontJni)
-    outputs.dir(soundFontAssets)
+    outputs.dir(embeddedJni)
+    outputs.dir(embeddedAssets)
     doLast {
         def sdk = androidComponents.sdkComponents.sdkDirectory.get().asFile
         def executableSuffix = System.getProperty('os.name').startsWith('Windows') ? '.exe' : ''
-        def cmake = new File(sdk, "cmake/${soundFontCmake}/bin/cmake${executableSuffix}")
+        def cmake = new File(sdk, "cmake/${embeddedCmake}/bin/cmake${executableSuffix}")
         def ninja = new File(cmake.parentFile, "ninja${executableSuffix}")
         def ndk = new File(sdk, "ndk/${android.ndkVersion}")
-        def jni = new File(soundFontJni.get().asFile, 'arm64-v8a')
+        def jni = new File(embeddedJni.get().asFile, 'arm64-v8a')
         project.providers.exec {
             commandLine cmake, '-S', source.asFile, '-B', nativeBuild.get().asFile, '-G', 'Ninja',
                     "-DCMAKE_MAKE_PROGRAM=${ninja}", "-DCMAKE_TOOLCHAIN_FILE=${ndk}/build/cmake/android.toolchain.cmake",
                     '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-23', '-DCMAKE_BUILD_TYPE=Release',
                     "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${jni}",
-                    "-DJ2ME_FLUID_LICENSE_DIR=${new File(soundFontAssets.get().asFile, 'licenses')}"
+                    "-DJ2ME_LICENSE_DIR=${new File(embeddedAssets.get().asFile, 'licenses')}"
         }.result.get()
         project.providers.exec {
-            commandLine cmake, '--build', nativeBuild.get().asFile, '--target', 'j2me_soundfont'
+            commandLine cmake, '--build', nativeBuild.get().asFile, '--target', 'j2me_soundfont', 'j2me_vm'
         }.result.get()
     }
 }
@@ -138,8 +138,8 @@ android {
                 java.exclude 'javax/microedition/shell/ExternalVideoOutput.java'
             }
             res.srcDirs = ['../app/src/main/res']
-            assets.srcDirs = ['../app/src/main/assets', soundFontAssets.get().asFile]
-            jniLibs.srcDir soundFontJni.get().asFile
+            assets.srcDirs = ['../app/src/main/assets', embeddedAssets.get().asFile]
+            jniLibs.srcDir embeddedJni.get().asFile
         }
     }
 
@@ -175,7 +175,7 @@ android {
     }
 }
 
-tasks.named('preBuild').configure { dependsOn buildSoundFont }
+tasks.named('preBuild').configure { dependsOn buildEmbeddedNative }
 
 dependencies {
     if (buildingPlugin) {

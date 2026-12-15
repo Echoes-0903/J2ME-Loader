@@ -21,9 +21,9 @@ FetchContent_MakeAvailable(fluidsynth)
 # Android's native library packaging expects an unversioned SONAME.
 set_property(TARGET libfluidsynth PROPERTY VERSION)
 set_property(TARGET libfluidsynth PROPERTY SOVERSION)
-file(MAKE_DIRECTORY "${J2ME_FLUID_LICENSE_DIR}")
+file(MAKE_DIRECTORY "${J2ME_LICENSE_DIR}")
 configure_file("${fluidsynth_SOURCE_DIR}/LICENSE"
-               "${J2ME_FLUID_LICENSE_DIR}/FluidSynth-LGPL-2.1.txt" COPYONLY)
+               "${J2ME_LICENSE_DIR}/FluidSynth-LGPL-2.1.txt" COPYONLY)
 
 add_library(j2me_soundfont SHARED soundfont.c)
 target_link_libraries(j2me_soundfont PRIVATE libfluidsynth)

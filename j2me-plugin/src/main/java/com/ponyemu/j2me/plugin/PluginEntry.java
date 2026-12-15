@@ -9,6 +9,7 @@ import com.ponyemu.j2me.api.J2mePlugin;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import javax.bluetooth.VirtualBluetooth;
@@ -65,7 +66,19 @@ public final class PluginEntry implements J2mePlugin {
             runtime.overrideConfig(config);
         }
 
-        @Override public void setOptions(Map<String, String> options) { config.setAll(options); }
+        @Override public void setOptions(Map<String, String> options) {
+            if (!options.containsKey(EXECUTION_ENGINE)) {
+                config.setAll(options);
+                return;
+            }
+            Map<String, String> profile = new LinkedHashMap<>(options);
+            String engine = profile.remove(EXECUTION_ENGINE);
+            if (!"art".equals(engine) && !"private".equals(engine)) {
+                throw new IllegalArgumentException("Unknown execution engine: " + engine);
+            }
+            config.setAll(profile);
+            config.setPrivateVmEnabled("private".equals(engine));
+        }
         @Override public boolean isTouchInputEnabled() { return Boolean.TRUE.equals(config.get(TOUCH_INPUT)); }
         @Override public boolean setTouchInputEnabled(boolean enabled) { return runtime.setTouchInputEnabled(enabled); }
         @Override public void setAudioEnabled(boolean enabled) { runtime.setAudioEnabled(enabled); }

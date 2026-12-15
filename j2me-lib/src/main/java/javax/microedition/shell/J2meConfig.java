@@ -66,6 +66,17 @@ public final class J2meConfig {
 
 	private final LinkedHashMap<String, JsonElement> values = new LinkedHashMap<>();
 
+	private boolean privateVmEnabled;
+
+	/** Execution is selected by the host, independently of the upstream profile JSON. */
+	public void setPrivateVmEnabled(boolean enabled) {
+		privateVmEnabled = enabled;
+	}
+
+	boolean isPrivateVmEnabled() {
+		return privateVmEnabled;
+	}
+
 	public J2meConfig() {
 		// Preserve the defaults of the original embedding facade.
 		setScreenSize(240, 320);

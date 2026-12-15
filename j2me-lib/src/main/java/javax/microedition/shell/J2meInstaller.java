@@ -22,7 +22,7 @@ final class J2meInstaller {
 	private J2meInstaller() {
 	}
 
-	static PreparedApp prepare(File sourceJar, File conversionDirectory, J2meConfig config)
+	static PreparedApp prepare(File sourceJar, File conversionDirectory, J2meConfig config, boolean privateVm)
 			throws Exception {
 		if (!sourceJar.isFile()) {
 			throw new IOException("MIDlet JAR does not exist: " + sourceJar);
@@ -41,13 +41,14 @@ final class J2meInstaller {
 		File resourceJar = output(conversionDirectory, Config.MIDLET_RES_FILE);
 		File manifestFile = output(conversionDirectory, Config.MIDLET_MANIFEST_FILE);
 
-		if (!dexFile.isFile() || !resourceJar.isFile() || !manifestFile.isFile()) {
+		if (!privateVm && (!dexFile.isFile() || !resourceJar.isFile() || !manifestFile.isFile())) {
 			convert(sourceJar, descriptor, conversionDirectory);
 		}
 
 		ProfileModel profile = new ProfileModel(conversionDirectory);
 		config.applyTo(profile);
-		return new PreparedApp(appName, conversionDirectory, profile);
+		return new PreparedApp(appName, conversionDirectory, profile,
+				privateVm ? sourceJar : null, descriptor);
 	}
 
 	private static void convert(File sourceJar, Descriptor descriptor, File conversionDirectory)
@@ -130,7 +131,12 @@ final class J2meInstaller {
 		final File directory;
 		final ProfileModel profile;
 
-		PreparedApp(String name, File directory, ProfileModel profile) {
+		final File rawJar;
+		final Descriptor descriptor;
+
+		PreparedApp(String name, File directory, ProfileModel profile, File rawJar, Descriptor descriptor) {
+			this.rawJar = rawJar;
+			this.descriptor = descriptor;
 			this.name = name;
 			this.directory = directory;
 			this.profile = profile;

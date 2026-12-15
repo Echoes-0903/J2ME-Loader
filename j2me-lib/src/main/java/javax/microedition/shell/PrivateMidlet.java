@@ -1,0 +1,120 @@
+package javax.microedition.shell;
+
+import android.os.Handler;
+import android.os.Looper;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+
+import javax.microedition.lcdui.Canvas;
+import javax.microedition.lcdui.Display;
+import javax.microedition.lcdui.Graphics;
+import javax.microedition.midlet.MIDlet;
+
+/** The guest owns its MIDlet and displayables. This host Canvas shares the existing event/output path. */
+final class PrivateMidlet extends MIDlet {
+	interface Failure {
+		void report(Throwable error);
+	}
+
+	private final Handler main = new Handler(Looper.getMainLooper());
+	private final Handler midletThread = new Handler(Looper.myLooper());
+	private final File jar;
+	private final String mainClass;
+	private final Failure failure;
+	private final VmCanvas canvas = new VmCanvas();
+	private final Runnable repaint = canvas::repaint;
+
+	// Lifecycle and LCDUI run on different threads. Only enter or dispose the VM under this monitor.
+	private long handle;
+	private boolean running;
+
+	PrivateMidlet(File jar, String mainClass, Failure failure) {
+		this.jar = jar;
+		this.mainClass = mainClass.replace('.', '/');
+		this.failure = failure;
+	}
+
+	@Override
+	public synchronized void startApp() {
+		if (handle == 0) {
+			System.loadLibrary("j2me_vm");
+			try (FileInputStream input = new FileInputStream(jar)) {
+				FileChannel channel = input.getChannel();
+				ByteBuffer bytes = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
+				handle = open(bytes, mainClass, canvas.getWidth(), canvas.getHeight(), canvas.hasPointerEvents());
+			} catch (IOException e) {
+				throw new IllegalStateException("Cannot read MIDlet JAR", e);
+			}
+			if (handle == 0) throw new IllegalStateException("Cannot start guest MIDlet " + mainClass);
+		} else if (!lifecycle(handle, false)) {
+			destroyApp(true);
+			throw new IllegalStateException("Guest startApp failed");
+		}
+		running = true;
+		Display.getDisplay(this).setCurrent(canvas);
+		canvas.repaint();
+	}
+
+	@Override
+	public synchronized void pauseApp() {
+		running = false;
+		midletThread.removeCallbacks(repaint);
+		if (handle != 0 && !lifecycle(handle, true)) throw new IllegalStateException("Guest pauseApp failed");
+	}
+
+	@Override
+	public synchronized void destroyApp(boolean unconditional) {
+		running = false;
+		midletThread.removeCallbacks(repaint);
+		if (handle != 0) {
+			close(handle);
+			handle = 0;
+		}
+	}
+
+	private synchronized void send(int phase, int key, int x, int y) {
+		if (running) input(handle, phase, key, x, y);
+	}
+
+	private final class VmCanvas extends Canvas {
+		private final int[] pixels = new int[getWidth() * getHeight()];
+
+		VmCanvas() {
+			super(true);
+		}
+
+		@Override
+		protected void paint(Graphics g) {
+			synchronized (PrivateMidlet.this) {
+				if (!running) return;
+				int result = frame(handle, pixels, hasPointerEvents());
+				if (result <= 0) {
+					destroyApp(true);
+					if (result == 0) main.post(PrivateMidlet.this::notifyDestroyed);
+					else main.post(() -> failure.report(new IllegalStateException("Guest frame failed")));
+					return;
+				}
+				midletThread.removeCallbacks(repaint);
+				midletThread.postDelayed(repaint, 16);
+			}
+			g.drawRGB(pixels, 0, getWidth(), 0, 0, getWidth(), getHeight(), false);
+		}
+
+		@Override protected void keyPressed(int key) { send(1, key, 0, 0); }
+		@Override protected void keyReleased(int key) { send(0, key, 0, 0); }
+		@Override protected void keyRepeated(int key) { send(2, key, 0, 0); }
+		@Override protected void pointerPressed(int x, int y) { send(1, 0, x, y); }
+		@Override protected void pointerReleased(int x, int y) { send(0, 0, x, y); }
+		@Override protected void pointerDragged(int x, int y) { send(2, 0, x, y); }
+	}
+
+	private static native long open(ByteBuffer jar, String name, int width, int height, boolean touch);
+	private static native boolean lifecycle(long handle, boolean pause);
+	private static native void close(long handle);
+	private static native int frame(long handle, int[] pixels, boolean touch);
+	private static native void input(long handle, int phase, int key, int x, int y);
+}

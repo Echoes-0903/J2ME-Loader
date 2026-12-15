@@ -103,15 +103,28 @@ public final class ProbeActivity extends Activity implements J2mePlugin.Callback
             }
             session = localPlugin.open(this, this);
             // AppClassLoader expects converted apps under a root alongside its RMS data directory.
-            File conversion = new File(getFilesDir(), "midlets/plugin-probe");
+            File conversion = new File(getFilesDir(), "midlets/" + BuildConfig.PROBE_NAME);
             session.setExternalOutput(this::onFrame);
             session.setOptions(Collections.singletonMap("ShowKeyboard", "false"));
+            String engine = getIntent().getStringExtra(J2mePlugin.EXECUTION_ENGINE);
+            if (engine != null) {
+                session.setOptions(Collections.singletonMap(J2mePlugin.EXECUTION_ENGINE, engine));
+            }
             session.startGame(jar.getAbsolutePath(), conversion.getAbsolutePath());
             session.resume();
             fireButton.setEnabled(true);
         } catch (Exception | LinkageError error) {
             onError(error);
         }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        int key = event.getKeyCode();
+        if (BuildConfig.PROBE_NAME.equals("input-probe") && session != null && canvas.isShown() && (key == KeyEvent.KEYCODE_DPAD_UP
+                || key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_5)
+                && session.dispatchKeyEvent(event)) return true;
+        return super.dispatchKeyEvent(event);
     }
 
     public void onFrame(Bitmap bitmap) {

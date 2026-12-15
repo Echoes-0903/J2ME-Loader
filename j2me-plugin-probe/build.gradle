@@ -2,6 +2,9 @@ plugins {
     id 'com.android.application'
 }
 
+// Point at tests/fixtures/j2me-input-probe in the host checkout for the dual-engine comparison.
+def inputProbe = providers.gradleProperty('j2meInputProbeDir').orNull
+
 android {
     namespace 'com.ponyemu.j2me.probe'
     compileSdk = libs.versions.compileSdk.get().toInteger()
@@ -12,6 +15,7 @@ android {
         applicationId 'com.ponyemu.j2me.probe'
         minSdk 24
         targetSdk = libs.versions.targetSdk.get().toInteger()
+        buildConfigField 'String', 'PROBE_NAME', inputProbe ? '"input-probe"' : '"plugin-probe"'
         buildConfigField 'String', 'PLUGIN_SHA256',
                 '"' + providers.gradleProperty('j2meProbePluginSha256').getOrElse('') + '"'
     }
@@ -35,7 +39,7 @@ evaluationDependsOn(':j2me-lib')
 def j2meJava = project(':j2me-lib').tasks.named('compileReleaseJavaWithJavac', JavaCompile)
 def androidSdk = androidComponents.sdkComponents.bootClasspath
 def compileProbe = tasks.register('compileProbeMidlet', JavaCompile) {
-    source fileTree('fixture') { include '*.java' }
+    source fileTree(inputProbe ?: 'fixture') { include '*.java' }
     classpath = files(j2meJava.flatMap { it.destinationDirectory }, androidSdk)
     options.release = 8
     destinationDirectory = layout.buildDirectory.dir('classes/probeMidlet')
@@ -44,12 +48,16 @@ def jarProbe = tasks.register('jarProbeMidlet', Jar) {
     from compileProbe.flatMap { it.destinationDirectory }
     archiveFileName = 'plugin-probe.jar'
     destinationDirectory = layout.buildDirectory.dir('generated/probeAssets')
-    manifest.attributes(
-            'MIDlet-Name': 'J2ME Plugin Probe',
-            'MIDlet-Version': '1.0.0',
-            'MIDlet-Vendor': 'PonyEmu',
-            'MIDlet-1': 'J2ME Plugin Probe,,PluginProbeMidlet',
-            'MicroEdition-Configuration': 'CLDC-1.1',
-            'MicroEdition-Profile': 'MIDP-2.0')
+    if (inputProbe) {
+        manifest.from(file("$inputProbe/MANIFEST.MF"))
+    } else {
+        manifest.attributes(
+                'MIDlet-Name': 'J2ME Plugin Probe',
+                'MIDlet-Version': '1.0.0',
+                'MIDlet-Vendor': 'PonyEmu',
+                'MIDlet-1': 'J2ME Plugin Probe,,PluginProbeMidlet',
+                'MicroEdition-Configuration': 'CLDC-1.1',
+                'MicroEdition-Profile': 'MIDP-2.0')
+    }
 }
 tasks.named('preBuild') { dependsOn jarProbe }

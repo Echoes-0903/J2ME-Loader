@@ -18,6 +18,8 @@ public interface J2mePlugin {
     int API_VERSION = 2;
     String ENTRY_CLASS = "com.ponyemu.j2me.plugin.PluginEntry";
     String TOUCH_INPUT = "TouchInput";
+    /** Optional startup setting for builds with the interpreter. Values are "art" (default) and "private". */
+    String EXECUTION_ENGINE = "ExecutionEngine";
 
     int apiVersion();
 
