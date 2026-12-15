@@ -9,6 +9,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 
 import javax.microedition.lcdui.Canvas;
@@ -70,7 +71,7 @@ final class PrivateMidlet extends MIDlet {
 			try (FileInputStream input = new FileInputStream(jar)) {
 				FileChannel channel = input.getChannel();
 				ByteBuffer bytes = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
-				handle = open(bytes, mainClass, canvas.getWidth(), canvas.getHeight(), canvas.hasPointerEvents(), jit,
+				handle = open(bytes, mainClass, canvas.getWidth(), canvas.getHeight(), canvas.hasPointerEvents(), jit, session.m3gGpu,
 						J2meInstaller.fileSystemRoot().getAbsolutePath());
 				if (handle != 0) {
 					states = new VmStateFile(bytes, canvas.getWidth(), canvas.getHeight(), payloadLimit(handle));
@@ -133,17 +134,34 @@ final class PrivateMidlet extends MIDlet {
 		private boolean changed;
 		boolean frameReady;
 
-		boolean shouldPublish(ExternalVideoOutput output) {
+		void publish(ExternalVideoOutput output, Bitmap target) {
 			if (session.vmUi != null && session.vmUi.visible()) {
 				lastOutput = null;
-				return false;
+				return;
 			}
-			boolean publish = changed || lastOutput != output;
+			if (!changed && lastOutput == output) return;
 			lastOutput = output;
-			return publish;
+			if (output == null) return;
+			if (direct) {
+				try {
+					if (output.onXrgbFrame(pixels, getWidth(), getHeight())) return;
+				} catch (NoSuchMethodError legacy) {
+					// Earlier API 2 hosts only expose onFrame(Bitmap).
+					direct = false;
+				}
+			}
+			if (colors == null) colors = new int[getWidth() * getHeight()];
+			pixels.asIntBuffer().get(colors);
+			if (target.hasAlpha()) target.setHasAlpha(false);
+			target.setPixels(colors, 0, getWidth(), 0, 0, getWidth(), getHeight());
+			output.onFrame(target);
 		}
 
-		private final int[] pixels = new int[getWidth() * getHeight()];
+		// The snapshot also serves as the previous frame for exact duplicate detection.
+		private final ByteBuffer pixels = ByteBuffer.allocateDirect(getWidth() * getHeight() * 4)
+				.order(ByteOrder.nativeOrder());
+		private boolean direct = true;
+		private int[] colors;
 
 		void cancelFrame() {
 			scheduleRepaint(0);
@@ -156,7 +174,8 @@ final class PrivateMidlet extends MIDlet {
 
 		@Override
 		protected boolean isPaintBufferDirty() {
-			return frameReady && changed;
+			// publish() materializes the Bitmap only for legacy outputs.
+			return false;
 		}
 
 		@Override
@@ -204,13 +223,6 @@ final class PrivateMidlet extends MIDlet {
 			frameReady = true;
 		}
 
-		@Override
-		protected void copyPaintBuffer(Bitmap target) {
-			// The VM always supplies a complete frame. Avoid a second full bitmap blit.
-			if (target.hasAlpha()) target.setHasAlpha(false);
-			target.setPixels(pixels, 0, getWidth(), 0, 0, getWidth(), getHeight());
-		}
-
 		@Override protected void keyPressed(int key) { send(1, key, 0, 0); }
 		@Override protected void keyReleased(int key) { send(0, key, 0, 0); }
 		@Override protected void keyRepeated(int key) { send(2, key, 0, 0); }
@@ -221,10 +233,10 @@ final class PrivateMidlet extends MIDlet {
 
 	private static native int payloadLimit(long handle);
 	private static native byte[] snapshot(long handle);
-	private static native long restore(long handle, byte[] payload, int[] pixels, boolean running, boolean touch);
-	private static native long open(ByteBuffer jar, String name, int width, int height, boolean touch, boolean jit, String fsDir);
+	private static native long restore(long handle, byte[] payload, ByteBuffer pixels, boolean running, boolean touch);
+	private static native long open(ByteBuffer jar, String name, int width, int height, boolean touch, boolean jit, boolean gpu, String fsDir);
 	private static native boolean lifecycle(long handle, boolean pause);
 	private static native void close(long handle);
-	private static native int frame(long handle, int[] pixels, boolean touch);
+	private static native int frame(long handle, ByteBuffer pixels, boolean touch);
 	private static native void input(long handle, int phase, int key, int x, int y);
 }

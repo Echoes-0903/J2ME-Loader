@@ -6,6 +6,8 @@ package javax.microedition.shell;
 
 import android.graphics.Bitmap;
 
+import java.nio.ByteBuffer;
+
 /**
  * Receives complete LCD frames when J2ME Loader is embedded in another renderer.
  *
@@ -14,6 +16,12 @@ import android.graphics.Bitmap;
  */
 public interface ExternalVideoOutput {
 	void onFrame(Bitmap bitmap);
+
+	/** Optional tightly packed native XRGB8888 frame. Consume synchronously, without
+	 * modifying or retaining the buffer. Return false to request the Bitmap instead. */
+	default boolean onXrgbFrame(ByteBuffer pixels, int width, int height) {
+		return false;
+	}
 
 	default void onVideoSizeChanged(int width, int height) {
 	}

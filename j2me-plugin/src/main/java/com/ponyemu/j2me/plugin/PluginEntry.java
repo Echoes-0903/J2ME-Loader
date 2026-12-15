@@ -70,6 +70,7 @@ public final class PluginEntry implements J2mePlugin {
             Map<String, String> profile = new LinkedHashMap<>(options);
             String engine = profile.remove(EXECUTION_ENGINE);
             String jit = profile.remove(ARM64_JIT);
+            String gpu = profile.remove(PRIVATE_M3G_GPU);
             String lcdUi = profile.remove(PRIVATE_LCD_UI);
             if (engine != null && !"art".equals(engine) && !"private".equals(engine)) {
                 throw new IllegalArgumentException("Unknown execution engine: " + engine);
@@ -79,6 +80,7 @@ public final class PluginEntry implements J2mePlugin {
             }
             config.setAll(profile);
             if (engine != null) config.setPrivateVmEnabled("private".equals(engine));
+            if (gpu != null) config.setPrivateM3gGpuEnabled(Boolean.parseBoolean(gpu));
             if (lcdUi != null) config.setPrivateLcdUiEnabled(Boolean.parseBoolean(lcdUi));
             if (jit != null) config.setArm64JitEnabled(Boolean.parseBoolean(jit));
         }

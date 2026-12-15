@@ -21,6 +21,7 @@ public interface J2mePlugin {
     /** Optional startup setting for builds with the interpreter. Values are "art" (default) and "private". */
     String EXECUTION_ENGINE = "ExecutionEngine";
     String ARM64_JIT = "Arm64Jit";
+    String PRIVATE_M3G_GPU = "PrivateM3gGpu";
     String PRIVATE_LCD_UI = "PrivateLcdUi";
 
     int apiVersion();

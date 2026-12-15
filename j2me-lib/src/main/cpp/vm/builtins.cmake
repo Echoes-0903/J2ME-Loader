@@ -225,7 +225,44 @@ static int nj_midp_pointer_inner(nj_vm *vm, int x, int y, int kind);]=]
 
 # Loader.load(String) may refer directly to a texture. Reuse the existing
 # external-image path and return the single Image2D as an Object3D array.
+# The last list at releaseTarget still tests and writes D24, but the next
+# bind invalidates it. Only intermediate lists need a second pass to export Z.
+file(READ "${nano}/src/port/gles2/nj_gfx_triangles_gles2.inc" triangles)
+string(REPLACE "    if(!have||x1<=x0||y1<=y0)return decline(s);"
+    [=[    if(!have||x1<=x0||y1<=y0)return decline(s);
+    if (s->discard_depth) any_write = 0;]=] triangles "${triangles}")
+string(REPLACE "        for(i=0;i<(nj_u4)(y1-y0);++i)for(j=0;j<(nj_u4)(x1-x0);++j) {
+            nj_u4 c=nj_surface_get(surf,x0+(int)j,y0+(int)i);"
+    [=[        if (surf->format == NJ_PIXFMT_ARGB8888) {
+            nj_gfx_blit src = {.pixels = surf->pixels, .stride = surf->stride, .format = surf->format,
+                               .sx = x0, .sy = y0, .width = x1-x0, .height = y1-y0, .rop = NJ_ROP_SET};
+            if (!stage_blit(s->upload, &src)) goto finish;
+        } else for(i=0;i<(nj_u4)(y1-y0);++i)for(j=0;j<(nj_u4)(x1-x0);++j) {
+            nj_u4 c=nj_surface_get(surf,x0+(int)j,y0+(int)i);]=] triangles "${triangles}")
+adapt_builtin(port/gles2/nj_gfx_gles2
+    "struct nj_gles2 {" "struct nj_gles2 { int discard_depth;"
+    [=[#include "nj_gfx_triangles_gles2.inc"]=]
+    "${triangles}
+int android_last_list(void *ud, const nj_gfx_triangles_list *list, nj_u4 *submitted) {
+    nj_gles2 *s = ud;
+    s->discard_depth = 1;
+    int rc = nj_gles2_triangles_list_trusted(ud, list, submitted);
+    s->discard_depth = 0;
+    return rc;
+}")
+
 adapt_builtin(midp/nj_lib_m3g
+    [=[    nj_m3g_pump(vm);
+#if NJ_ENABLE_FSR2]=]
+    [=[    extern void android_m3g_release(nj_vm *vm);
+    android_m3g_release(vm);
+#if NJ_ENABLE_FSR2]=]
+    "    int hd = 0;
+    if (r->vm->render_quality.scale"
+    [=[    extern void android_m3g_begin(nj_vm *vm);
+    if (!r->vm->port->gfx_triangles) android_m3g_begin(r->vm);
+    int hd = 0;
+    if (r->vm->render_quality.scale]=]
     "static nj_u4 sw_span_flat_texargb("
     [=[#include "android_span.h"
 static nj_u4 sw_span_flat_texargb(]=]

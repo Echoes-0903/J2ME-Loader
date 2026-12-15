@@ -138,8 +138,8 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 					mainHandler.post(() -> callbacks.onError(error));
 				}
 			}
-			if (vm != null && !vm.shouldPublish(output)) return;
-			if (output != null) output.onFrame(bitmap);
+			if (vm != null) vm.publish(output, bitmap);
+			else if (output != null) output.onFrame(bitmap);
 		}
 		@Override public void onVideoSizeChanged(int width, int height) {
 			ExternalVideoOutput output = videoOutput;
@@ -170,6 +170,7 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 	private volatile Displayable current;
 	private LcdUiBridge.Capture currentUiCapture;
 	VmLcdUi vmUi;
+	boolean m3gGpu;
 	private long publishedVmScreen;
 	private String currentUiFingerprint;
 	private long uiRevision;
@@ -255,6 +256,7 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 		MediaRuntimeAudio.setMidiSoundBank(midiSoundBank);
 		MediaRuntimeAudio.setHostPaused(true);
 		boolean privateVm = config.isPrivateVmEnabled();
+		m3gGpu = privateVm && config.isPrivateM3gGpuEnabled();
 		boolean jit = privateVm && config.isArm64JitEnabled();
 		if (privateVm && config.isPrivateLcdUiEnabled()) vmUi = new VmLcdUi(this);
 		setState(State.PREPARING);

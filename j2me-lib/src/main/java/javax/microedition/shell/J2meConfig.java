@@ -68,6 +68,7 @@ public final class J2meConfig {
 
 	private boolean privateVmEnabled;
 	private boolean arm64JitEnabled;
+	private boolean privateM3gGpuEnabled;
 	private boolean privateLcdUiEnabled = true;
 
 	public void setPrivateLcdUiEnabled(boolean enabled) {
@@ -76,6 +77,14 @@ public final class J2meConfig {
 
 	boolean isPrivateLcdUiEnabled() {
 		return privateLcdUiEnabled;
+	}
+
+	public void setPrivateM3gGpuEnabled(boolean enabled) {
+		privateM3gGpuEnabled = enabled;
+	}
+
+	boolean isPrivateM3gGpuEnabled() {
+		return privateM3gGpuEnabled;
 	}
 
 	public void setArm64JitEnabled(boolean enabled) {

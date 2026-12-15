@@ -14,6 +14,9 @@ typedef struct {
 
 typedef struct {
     nj_port port;
+    struct M3gGpu *gpu;
+    int gpu_disabled;
+    int rendering;
     nj_vm *vm;
     nj_app *app;
     jobject jar;

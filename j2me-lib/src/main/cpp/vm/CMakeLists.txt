@@ -23,6 +23,8 @@ include(rms.cmake)
 include(files.cmake)
 include(builtins.cmake)
 add_library(j2me_vm SHARED vm.c oak_method.cpp "${lz4_SOURCE_DIR}/lib/lz4.c" ${runtime} "${nano}/src/port/common/nj_system_amr.c")
+target_sources(j2me_vm PRIVATE "${nano}/src/port/gles2/nj_gl_api.c")
+target_include_directories(j2me_vm PRIVATE "${nano}/src/port/gles2")
 target_compile_features(j2me_vm PRIVATE cxx_std_20)
 target_include_directories(j2me_vm PRIVATE "${oaknut_SOURCE_DIR}/include" "${lz4_SOURCE_DIR}/lib" "${CMAKE_CURRENT_SOURCE_DIR}" "${nano}/include" "${nano}/src/core" "${nano}/src/midp" "${nano}/src/gfx")
 target_compile_definitions(j2me_vm PRIVATE NJ_PIXFMT=2 NJ_ENABLE_JIT=1 NJ_ENABLE_JPEG=1
@@ -31,10 +33,10 @@ target_compile_definitions(j2me_vm PRIVATE NJ_PIXFMT=2 NJ_ENABLE_JIT=1 NJ_ENABLE
     NJ_JIT_CACHE_ENTRIES=512 NJ_JIT_CACHE_WAYS=4
     NJ_JIT_METHOD_ENTRIES=512 NJ_JIT_METHOD_ARENA_BYTES=262144 NJ_JIT_HOT_THRESHOLD=128
     NJ_ENABLE_AMR=0 NJ_ENABLE_SYSTEM_AMR=0 NJ_ENABLE_VIDEO=0 NJ_ENABLE_MP3=0
-    NJ_ENABLE_MIDI=0 NJ_ENABLE_M3G=1 NJ_ENABLE_MASCOT=1)
+    NJ_ENABLE_MIDI=0 NJ_ENABLE_GFX_ACCEL=1 NJ_ENABLE_M3G=1 NJ_ENABLE_MASCOT=1)
 target_compile_options(j2me_vm PRIVATE -fvisibility=hidden)
 target_link_options(j2me_vm PRIVATE -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384)
-target_link_libraries(j2me_vm PRIVATE log m z)
+target_link_libraries(j2me_vm PRIVATE log m z EGL GLESv2)
 
 configure_file("${lz4_SOURCE_DIR}/lib/LICENSE" "${J2ME_LICENSE_DIR}/LZ4-BSD-2-Clause.txt" COPYONLY)
 configure_file("${oaknut_SOURCE_DIR}/LICENSE" "${J2ME_LICENSE_DIR}/Oaknut-MIT.txt" COPYONLY)

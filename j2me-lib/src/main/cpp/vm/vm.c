@@ -9,6 +9,7 @@
 #include <nj2me/nj_app.h>
 #include "nj_midp.h"
 #include "runtime.h"
+#include "android_m3g.h"
 
 void android_jit_begin_frame(nj_vm *vm);
 
@@ -94,6 +95,7 @@ static void dispose(JNIEnv *env, Runtime *runtime) {
     }
     if (runtime->app) nj_app_close(runtime->vm, runtime->app);
     if (runtime->vm) nj_vm_destroy(runtime->vm);
+    m3g_destroy(runtime);
     if (runtime->audio) {
         jclass cls = (*env)->GetObjectClass(env, runtime->audio);
         (*env)->CallVoidMethod(env, runtime->audio, (*env)->GetMethodID(env, cls, "close", "()V"));
@@ -170,13 +172,14 @@ static int link_m3g(nj_vm *vm) {
 JNIEXPORT jlong JNICALL
 Java_javax_microedition_shell_PrivateMidlet_open(JNIEnv *env, jclass cls, jobject jar,
                                                 jstring name, jint width, jint height, jboolean touch,
-                                                jboolean jit, jstring fs_dir) {
+                                                jboolean jit, jboolean gpu, jstring fs_dir) {
     const char *path = (*env)->GetStringUTFChars(env, fs_dir, NULL);
     if (!path) return 0;
     Runtime *runtime = create(env, jar, width, height, touch, jit, path);
     (*env)->ReleaseStringUTFChars(env, fs_dir, path);
     if (!runtime) return 0;
     nj_vm *vm = runtime->vm;
+    runtime->gpu_disabled = !gpu;
     if (!link_m3g(vm)) goto fail;
     const char *class_name = (*env)->GetStringUTFChars(env, name, NULL);
     if (!class_name) goto fail;
@@ -246,7 +249,7 @@ static int idle_ms(nj_vm *vm) {
 
 JNIEXPORT jint JNICALL
 Java_javax_microedition_shell_PrivateMidlet_frame(JNIEnv *env, jclass cls, jlong handle,
-                                                 jintArray pixels, jboolean touch) {
+                                                 jobject pixels, jboolean touch) {
     Runtime *runtime = (Runtime *)handle;
     nj_vm *vm = runtime->vm;
     // Some titles sleep for two seconds inside paint(). Leave room for drawing
@@ -254,7 +257,10 @@ Java_javax_microedition_shell_PrivateMidlet_frame(JNIEnv *env, jclass cls, jlong
     nj_vm_set_halt_after_ms(vm, 4000);
     set_touch(vm, touch);
     android_jit_begin_frame(vm);
+    runtime->rendering = 1;
     nj_status status = nj_midp_frame(vm);
+    m3g_end(runtime);
+    runtime->rendering = 0;
     // A rejected block already fell back to interpretation. Tear down only after dispatch returns.
     if (runtime->jit_failed) {
         __android_log_write(ANDROID_LOG_WARN, "J2meVm", "JIT code mapping failed, using interpreter");
@@ -264,16 +270,12 @@ Java_javax_microedition_shell_PrivateMidlet_frame(JNIEnv *env, jclass cls, jlong
     if (nj_vm_set_halt_after_ms(vm, 0) || status != NJ_OK) return -1;
     if (!nj_vm_running(vm)) return nj_vm_exit_code(vm) == 0 ? 0 : -1;
     nj_surface *screen = nj_midp_screen(vm);
-    jsize count = (*env)->GetArrayLength(env, pixels);
-    if (!screen || screen->format != NJ_PIXFMT_ARGB8888 ||
-        screen->stride != screen->width * 4 || screen->width * screen->height != count) return -1;
-    // Compare against the existing Java framebuffer. Never pin it across VM execution.
-    size_t bytes = (size_t)count * sizeof(jint);
-    jint *previous = (*env)->GetPrimitiveArrayCritical(env, pixels, NULL);
-    if (!previous) return -1;
+    jlong bytes = (*env)->GetDirectBufferCapacity(env, pixels);
+    void *previous = (*env)->GetDirectBufferAddress(env, pixels);
+    if (!previous || !screen || screen->format != NJ_PIXFMT_ARGB8888 ||
+        screen->stride != screen->width * 4 || screen->stride * screen->height != bytes) return -1;
     int changed = memcmp(previous, screen->pixels, bytes) != 0;
     if (changed) memcpy(previous, screen->pixels, bytes);
-    (*env)->ReleasePrimitiveArrayCritical(env, pixels, previous, changed ? 0 : JNI_ABORT);
     // A changed frame can also leave every guest thread asleep.
     return (idle_ms(vm) << 2) | (changed ? 1 : 2);
 }
@@ -368,13 +370,14 @@ Java_javax_microedition_shell_PrivateMidlet_snapshot(JNIEnv *env, jclass cls, jl
 
 JNIEXPORT jlong JNICALL
 Java_javax_microedition_shell_PrivateMidlet_restore(JNIEnv *env, jclass cls, jlong handle,
-                                                   jbyteArray state, jintArray pixels,
+                                                   jbyteArray state, jobject pixels,
                                                    jboolean running, jboolean touch) {
     Runtime *old = (Runtime *)handle;
     nj_surface *screen = &old->vm->screen;
     jsize bytes = screen->stride * screen->height;
     jsize size = (*env)->GetArrayLength(env, state) - STATE_HEADER;
-    if (size <= 0 || bytes != (*env)->GetArrayLength(env, pixels) * 4 ||
+    void *output = (*env)->GetDirectBufferAddress(env, pixels);
+    if (size <= 0 || !output || bytes != (*env)->GetDirectBufferCapacity(env, pixels) ||
         !snapshot_ready(old->vm)) return 0;
 
     // A failed load can invalidate the target. Never load into the live VM.
@@ -382,6 +385,7 @@ Java_javax_microedition_shell_PrivateMidlet_restore(JNIEnv *env, jclass cls, jlo
     Runtime *next = create(env, old->jar, screen->width, screen->height, touch,
                            nj_jit_get_stats(old->vm, NULL), old->port.fs_dir);
     if (!next) return 0;
+    next->gpu_disabled = old->gpu_disabled;
     nj_vm *vm = next->vm;
     jbyte *data = (*env)->GetByteArrayElements(env, state, NULL);
     if (!data) goto fail;
@@ -403,7 +407,7 @@ Java_javax_microedition_shell_PrivateMidlet_restore(JNIEnv *env, jclass cls, jlo
     set_touch(vm, touch);
     if (!running) freeze(next);
     else if (!lifecycle(next, JNI_FALSE) || !nj_vm_running(vm)) goto fail;
-    (*env)->SetIntArrayRegion(env, pixels, 0, bytes / 4, (const jint *)vm->screen.pixels);
+    memcpy(output, vm->screen.pixels, bytes);
     // Do not call the discarded guest's destroyApp: it can write stale progress.
     next->screen_id = old->screen_id + 1;
     dispose(env, old);
