@@ -31,6 +31,24 @@ adapt_builtin(core/nj_lib_system
 
 # IMPLICIT lists may override SELECT_COMMAND via setSelectCommand.
 adapt_builtin(midp/nj_lib_lcdui
+    # Graphics state setters never read or write pixels. Keep the journal
+    # resident through clip, colour and transform changes.
+    "static int gfx_load(nj_vm *vm," "static int gfx_load_state(nj_vm *vm,"
+    "    /* A deferred Graphics3D batch may still be queued for this very surface;
+     * any Graphics call can draw over it or read it back. */" ""
+    "    nj_m3g_flush_why(vm, NJ_M3G_FLUSH_GFX);" ""
+    "/* Write the mutated nj_gfx state back into the Java object. */"
+    [=[static int gfx_load(nj_vm *vm, nj_ref obj, nj_gfx *g, nj_surface *scratch)
+{
+    nj_m3g_flush_why(vm, NJ_M3G_FLUSH_GFX);
+    return gfx_load_state(vm, obj, g, scratch);
+}
+
+/* Write the mutated nj_gfx state back into the Java object. */]=]
+    "NJFN(g_translate)" "#define gfx_load gfx_load_state
+NJFN(g_translate)"
+    "NJFN(g_drawLine)" "#undef gfx_load
+NJFN(g_drawLine)"
     # Use the Item field for constructors, setLabel, and both renderers.
     [=[NJ_C_GAUGE, "gaLabel", D_STR]=] [=[NJ_C_ITEM, "itLabel", D_STR]=]
     [=[NJ_C_TEXTFIELD, "tfLabel", D_STR]=] [=[NJ_C_ITEM, "itLabel", D_STR]=]
@@ -228,30 +246,119 @@ static int nj_midp_pointer_inner(nj_vm *vm, int x, int y, int kind);]=]
 # The last list at releaseTarget still tests and writes D24, but the next
 # bind invalidates it. Only intermediate lists need a second pass to export Z.
 file(READ "${nano}/src/port/gles2/nj_gfx_triangles_gles2.inc" triangles)
-string(REPLACE "    if(!have||x1<=x0||y1<=y0)return decline(s);"
-    [=[    if(!have||x1<=x0||y1<=y0)return decline(s);
-    if (s->discard_depth) any_write = 0;]=] triangles "${triangles}")
-string(REPLACE "        for(i=0;i<(nj_u4)(y1-y0);++i)for(j=0;j<(nj_u4)(x1-x0);++j) {
-            nj_u4 c=nj_surface_get(surf,x0+(int)j,y0+(int)i);"
-    [=[        if (surf->format == NJ_PIXFMT_ARGB8888) {
-            nj_gfx_blit src = {.pixels = surf->pixels, .stride = surf->stride, .format = surf->format,
-                               .sx = x0, .sy = y0, .width = x1-x0, .height = y1-y0, .rop = NJ_ROP_SET};
-            if (!stage_blit(s->upload, &src)) goto finish;
-        } else for(i=0;i<(nj_u4)(y1-y0);++i)for(j=0;j<(nj_u4)(x1-x0);++j) {
-            nj_u4 c=nj_surface_get(surf,x0+(int)j,y0+(int)i);]=] triangles "${triangles}")
 adapt_builtin(port/gles2/nj_gfx_gles2
     "struct nj_gles2 {" "struct nj_gles2 { int discard_depth;"
     [=[#include "nj_gfx_triangles_gles2.inc"]=]
     "${triangles}
+int android_last_begin(void *ud, const nj_gfx_triangles_session *session) {
+    nj_gles2 *s = ud;
+    s->discard_depth = 1;
+    int rc = nj_gles2_triangles_begin(ud, session);
+    s->discard_depth = 0;
+    return rc;
+}
 int android_last_list(void *ud, const nj_gfx_triangles_list *list, nj_u4 *submitted) {
     nj_gles2 *s = ud;
     s->discard_depth = 1;
     int rc = nj_gles2_triangles_list_trusted(ud, list, submitted);
     s->discard_depth = 0;
     return rc;
-}")
+}"
+    # The release session and stateless path share one streamed vertex buffer.
+    "    GLuint *textures;" [=[    GLuint *textures, vertex_buffer;
+    nj_u1 *texels;
+    size_t texel_capacity;
+    int texels_valid;]=]
+    "    if (t->seed_program) s->gl.DeleteProgram"
+    [=[    if (t->vertex_buffer) s->gl.DeleteBuffers(1, &t->vertex_buffer);
+    t->vertex_buffer = 0;
+    if (t->seed_program) s->gl.DeleteProgram]=]
+    "        free(s->geometry->textures);" [=[        triangle_state *t = s->geometry;
+        free(t->views); free(t->indices); free(t->table); free(t->offsets);
+        free(t->texels);
+        free(s->geometry->textures);]=]
+    "static int triangles_run(" [=[#include "android_resident.h"
+static int triangles_run(]=]
+    "    triangle_arrays(s,1);arrays=1;
+    SESS_MARK(vbuf);"
+    [=[    if (!android_vertices(s,base+total)) goto finish;
+    arrays=1;
+    if (s->discard_depth) any_write = 0;
+    SESS_MARK(vbuf);]=]
+    "    triangle_arrays(s,1);arrays=1;"
+    [=[    if (!android_vertices(s,total)) goto finish;
+    arrays=1;]=]
+    # The journal copies textures. Only skip an upload for a byte-exact
+    # match in a slot whose dimensions and format were reused.
+    "Borrowed bytes are uploaded every call." "Unchanged slots retain their texels."
+    "    for(i=0;i<n;++i) {
+        const triangle_view *v=views+i;
+        if(!t->textures[i])return 0;"
+    [=[    int matches = reuse && t->texels_valid;
+    t->texels_valid = 0;
+    if (n && !reserve(&t->texels, &t->texel_capacity, sum * 4)) return 0;
+    size_t offset = 0;
+    for(i=0;i<n;++i) {
+        const triangle_view *v=views+i;
+        if(!t->textures[i])return 0;
+        size_t bytes = (size_t)v->width * v->height * v->bpp;
+        nj_u1 *last = t->texels + offset;
+        offset += bytes;
+        if (matches && !memcmp(last, v->pixels, bytes)) continue;
+        memcpy(last, v->pixels, bytes);]=]
+    "    *nviews=n;return clean_errors(s);" [=[    *nviews=n;
+    t->texels_valid = clean_errors(s);
+    return t->texels_valid;]=]
+    "    texture(s,m->texture?tex:s->source);"
+    "    s->gl.BindTexture(GL_TEXTURE_2D,m->texture?tex:s->source);"
+    "    if(!have||x1<=x0||y1<=y0)return decline(s);"
+    [=[    if(!have||x1<=x0||y1<=y0)return decline(s);
+    if (s->discard_depth) any_write = 0;]=]
+    "        for(i=0;i<(nj_u4)(y1-y0);++i)for(j=0;j<(nj_u4)(x1-x0);++j) {
+            nj_u4 c=nj_surface_get(surf,x0+(int)j,y0+(int)i);"
+    [=[        if (surf->format == NJ_PIXFMT_ARGB8888) {
+            if (!android_stage_color(s, surf, x0, y0, x1-x0, y1-y0)) goto finish;
+        } else for(i=0;i<(nj_u4)(y1-y0);++i)for(j=0;j<(nj_u4)(x1-x0);++j) {
+            nj_u4 c=nj_surface_get(surf,x0+(int)j,y0+(int)i);]=]
+    "    for(i=0;i<(nj_u4)h;++i)for(j=0;j<(nj_u4)w;++j) {
+        nj_u4 c=nj_surface_get(surf,x+(int)j,y+(int)i);"
+    [=[    if (surf->format == NJ_PIXFMT_ARGB8888) {
+        if (!android_stage_color(s, surf, x, y, w, h)) return 0;
+    } else for(i=0;i<(nj_u4)h;++i)for(j=0;j<(nj_u4)w;++j) {
+        nj_u4 c=nj_surface_get(surf,x+(int)j,y+(int)i);]=]
+    # Only releaseTarget starts a session. Intermediate flushes still use
+    # the two-pass stateless path when software needs the depth values.
+    "    if(!s->tri_session_fbo) {" "    if (!s->discard_depth) {
+    if(!s->tri_session_fbo) {"
+    "    SESS_MARK(setup);" "    }
+    SESS_MARK(setup);"
+    "    /* Same depth values again, this time packing"
+    [=[    if (s->discard_depth) return clean_errors(s) && current(s);
+    /* Same depth values again, this time packing]=]
+    "    if(!texture_upload(s,&s->target_storage,w,h,GL_RGBA,s->upload))return 0;"
+    [=[    if(!texture_upload(s,&s->target_storage,w,h,GL_RGBA,s->upload))return 0;
+    if (s->discard_depth && android_depth_clear(depth, stride, x, y, w, h)) {
+        s->gl.DepthMask(GL_TRUE);
+        s->gl.ClearDepthf(1.0f);
+        s->gl.Clear(GL_DEPTH_BUFFER_BIT);
+        return clean_errors(s) && current(s);
+    }]=]
+    # Full ARGB seed preserves even the gaps between packet rectangles.
+    "    for(rect=0;rect<s->tri_session_nrects;++rect) {"
+    [=[    if (!s->tri_session_write && surf->format == NJ_PIXFMT_ARGB8888) {
+        commit_rgba(surf,x,y,w,h,s->readback,w);
+    } else for(rect=0;rect<s->tri_session_nrects;++rect) {]=])
+
 
 adapt_builtin(midp/nj_lib_m3g
+    # The viewport is already captured in each packet.
+    "    nj_m3g_pump(vm);    /* queued packets already carry their own clip rect */" ""
+    # Unset Texture2D wrap fields are zero. Match the software sampler's
+    # default REPEAT before validating the native packet.
+    "    t->wrap_s = sw->wrap_s;
+    t->wrap_t = sw->wrap_t;"
+    "    t->wrap_s = sw->wrap_s ? sw->wrap_s : 241;
+    t->wrap_t = sw->wrap_t ? sw->wrap_t : 241;"
     [=[    nj_m3g_pump(vm);
 #if NJ_ENABLE_FSR2]=]
     [=[    extern void android_m3g_release(nj_vm *vm);

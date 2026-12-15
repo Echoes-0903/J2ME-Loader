@@ -72,14 +72,16 @@ void android_m3g_begin(nj_vm *vm) {
         if (!g->backend) goto fail;
     }
     nj_port *p = &rt->port;
-    // One ordered list per flush. The persistent-session variant re-commits
-    // overlapping packet rectangles and needs a second depth pass on release.
+    // Intermediate flushes export colour and depth for software draws.
     p->gfx_triangles = nj_gles2_triangles;
     p->gfx_triangles_ud = g->backend;
     p->gfx_triangles_list = nj_gles2_triangles_list;
     p->gfx_triangles_list_ud = g->backend;
     p->gfx_triangles_list_trusted = nj_gles2_triangles_list_trusted;
     p->gfx_triangles_list_trusted_ud = g->backend;
+    p->gfx_triangles_end = nj_gles2_triangles_end;
+    p->gfx_triangles_abort = nj_gles2_triangles_abort;
+    p->gfx_triangles_session_ud = g->backend;
     return;
 fail:
     __android_log_write(ANDROID_LOG_WARN, "J2meVm", "M3G GLES unavailable, using software");
@@ -87,15 +89,18 @@ fail:
     rt->gpu_disabled = 1;
 }
 
+int android_last_begin(void *ud, const nj_gfx_triangles_session *session);
 int android_last_list(void *ud, const nj_gfx_triangles_list *list, nj_u4 *submitted);
 
 void android_m3g_release(nj_vm *vm) {
     Runtime *rt = vm->port->ud;
     if (!rt->port.gfx_triangles_list) return;
-    // Only the atomic list can drop its depth export. If it declines,
-    // per-packet retries must still see all preceding depth writes.
+    // Only releaseTarget opens a resident session. The journal keeps the
+    // packets for replay until a CPU observer or m3g_end needs the pixels.
+    rt->port.gfx_triangles_begin = android_last_begin;
     rt->port.gfx_triangles_list_trusted = android_last_list;
     nj_m3g_pump(vm);
+    rt->port.gfx_triangles_begin = NULL;
     rt->port.gfx_triangles_list_trusted = nj_gles2_triangles_list_trusted;
 }
 
@@ -106,5 +111,7 @@ static void m3g_end(Runtime *rt) {
     p->gfx_triangles = NULL;
     p->gfx_triangles_list = NULL;
     p->gfx_triangles_list_trusted = NULL;
+    p->gfx_triangles_end = NULL;
+    p->gfx_triangles_abort = NULL;
     eglMakeCurrent(rt->gpu->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }
