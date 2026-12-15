@@ -81,6 +81,19 @@ Mobile-FFmpeg and its native libraries are no longer runtime dependencies.
 Offline FFmpeg-generated fixtures test decoded PCM, sample counts, stereo layout,
 and resampling; FFmpeg is not required to build or run the tests.
 
+## Canvas touch input (since 1.8.2-external-output.9)
+
+`NativeLibrary.setTouchInputEnabled(boolean)` updates a loaded session while
+running or paused. It returns whether the request was accepted; the lifecycle
+worker applies it on the MIDP event queue without blocking the caller, including
+in ImmediateMode. Startup `J2meConfig.TouchInput` also gates external pointers.
+
+A change invalidates queued pointer input, releases held pointers, and updates
+`Canvas.hasPointerEvents()` / `hasPointerMotionEvents()`. Re-enabling requires a
+fresh pointer down. Keys and semantic LCDUI actions are unaffected. Games that
+cache capabilities at startup may still need a game restart to detect enabling.
+`setConfig` / `overrideConfig` remain startup configuration APIs.
+
 ## Host pause and resume (since 1.8.2-external-output.7)
 
 `NativeLibrary.pause()` / `resume()` remain asynchronous and safe to call from an
