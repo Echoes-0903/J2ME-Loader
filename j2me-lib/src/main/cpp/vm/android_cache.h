@@ -12,19 +12,45 @@ static inline nj_u4 android_compile_clock(void) {
 
 enum { BASE_COMPILE_NS = 500000u, LIGHT_TICK_NS = 8000000u, COMPILE_SLOTS = 16 };
 
-void android_jit_begin_frame(nj_vm *vm) {
-    struct nj_jit *jit = vm->jit;
-    if (!jit) return;
-    jit->frame_start = android_compile_clock();
-    jit->compile_ns = jit->compiled_this_frame = 0;
-    jit->reserve_ns = 0;
-    // Only swap code between guest ticks. A recycled slot must never
-    // accept a trace built for the previous occupant.
+// Separate from REFUSED, READY and the eviction cooldown. Maps can move
+// while the worker runs, so look up the cell again before publication.
+enum { JIT_CELL_PENDING = 0x4001u, JIT_CELL_PROBATION = 0x4100u };
+static nj_jit_entry *jit_entry_find(struct nj_jit *, const nj_method *, nj_u4, nj_u4 *);
+static nj_jit_entry *android_install(struct nj_jit *jit, nj_u2 *cell, const nj_method *m,
+        nj_u4 pc, nj_u4 slot, nj_jit_block block, void *code, int whole, nj_u4 receivers, nj_u4 arrays);
+
+static void android_install_first(struct nj_jit *jit, AndroidTrace *job) {
+    nj_jit_method *map = jit_map_slot_find(jit, job->method);
+    if (!map || map->off == UINT32_MAX || job->pc >= map->pcs) return;
+    nj_u2 *cell = &jit->cells[map->off + job->pc];
+    if (*cell != JIT_CELL_PENDING) return;
+    if (!job->code || (job->block.insns < NJ_JIT_MIN_BLOCK_INSNS && !job->block.loop)) {
+        *cell = JIT_CELL_REFUSED;
+        jit->stats.declined_blocks++;
+        return;
+    }
+    nj_u4 slot;
+    if (jit_entry_find(jit, job->method, job->pc, &slot)) {
+        *cell = JIT_CELL_COMPILED | slot;
+        return;
+    }
+    android_install(jit, cell, job->method, job->pc, slot, job->block, job->code, 0, 0, 0);
+    job->code = NULL;
+}
+
+// Run on the VM thread, outside native chains. A pending site can become
+// a tight loop during a long tick, so also collect when it is probed again.
+static void android_collect(struct nj_jit *jit) {
     AndroidTrace *trace;
     while (jit->compiler && (trace = android_completed(jit->compiler))) {
+        if (trace->method) {
+            android_install_first(jit, trace);
+            android_release(jit->compiler);
+            continue;
+        }
         nj_jit_entry *e = &jit->entries[trace->slot];
         if (trace->code && e->generation == trace->generation && !jit->code_refused[trace->slot]) {
-            const nj_port *port = vm->port;
+            const nj_port *port = jit->vm->port;
             port->code_free(port->ud, e->code, e->block.size);
             jit->stats.code_bytes = jit->stats.code_bytes - e->block.size + trace->block.size;
             if (jit->stats.code_bytes > jit->stats.peak_code_bytes)
@@ -38,11 +64,24 @@ void android_jit_begin_frame(nj_vm *vm) {
     }
 }
 
+void android_jit_begin_frame(nj_vm *vm) {
+    struct nj_jit *jit = vm->jit;
+    if (!jit) return;
+    jit->frame_start = android_compile_clock();
+    jit->compile_ns = jit->compiled_this_frame = 0;
+    jit->reserve_ns = 0;
+    android_collect(jit);
+}
+
 static inline int android_compile_full(const struct nj_jit *jit) {
     return jit->compiled_this_frame >= COMPILE_SLOTS || jit->compile_ns >= BASE_COMPILE_NS + jit->reserve_ns;
 }
 
 _Static_assert(NJ_JIT_HOT_THRESHOLD == 128, "Cold cell reserves seven bits for heat");
+
+static inline unsigned android_heat_age(const struct nj_jit *jit, nj_u2 heat) {
+    return ((jit->vm->frames >> 2) - (heat >> 7)) & 127u;
+}
 
 // A cold cell holds a seven-bit hit count and the first tick in units of four.
 // A wrap can only make a cold site eligible for the normal early tier again.
@@ -52,8 +91,7 @@ static inline unsigned android_heat_threshold(const struct nj_jit *jit, nj_u4 pc
     // Defer sparse sites until the full threshold. Frequent methods and
     // loop bodies can amortize compilation over many more native entries.
     if ((heat & 127u) >= NJ_JIT_HOT_THRESHOLD / 2 - 1) {
-        unsigned age = ((jit->vm->frames >> 2) - (heat >> 7)) & 127u;
-        if (age >= NJ_JIT_HOT_THRESHOLD / 4) return NJ_JIT_HOT_THRESHOLD;
+        if (android_heat_age(jit, heat) >= NJ_JIT_HOT_THRESHOLD / 4) return NJ_JIT_HOT_THRESHOLD;
     }
     if (!pc) return NJ_JIT_HOT_THRESHOLD / 2;
     if (jit->compile_ns >= BASE_COMPILE_NS || jit->compiled_this_frame >= COMPILE_SLOTS * 3 / 4)
@@ -72,23 +110,49 @@ static inline void android_charge_compile(struct nj_jit *jit, nj_u4 started, int
     jit->compiled_this_frame += block;
 }
 
+// A tight loop may execute thousands of times before the next tick. Keep
+// the synchronous path for dense sites, method entries and a full queue.
+// Once warm-up ends, avoid queuing extra blocks under cache pressure.
+static int android_defer_block(struct nj_jit *jit, const nj_method *m, nj_u4 pc,
+                               nj_u2 *cell, nj_u2 heat) {
+    if (!pc || !jit->compiler || jit->mode != NJ_JIT_MODE_EXECUTE ||
+        jit->stats.compiled_blocks >= NJ_JIT_CACHE_ENTRIES * 3 / 4 ||
+        android_heat_age(jit, heat) < 4) return 0; // roughly 16 ticks
+    nj_u4 started = android_compile_clock();
+    int result = android_submit(jit->compiler, jit->vm, m, pc, 0, m->code_len, 0, 0);
+    android_charge_compile(jit, started, result == COMPILE_QUEUED);
+    if (result == COMPILE_QUEUED) *cell = JIT_CELL_PENDING;
+    if (result < 0) {
+        *cell = JIT_CELL_REFUSED;
+        if (result == COMPILE_SHORT) jit->stats.short_blocks++;
+        else jit->stats.unsupported_blocks++;
+        jit->stats.declined_blocks++;
+    }
+    return result != COMPILE_FULL;
+}
+
 // Compiled sites use their slot directly. On admission or map recovery,
-// an odd stride visits distinct sets in the power-of-two cache.
+// stop at the first vacant slot: a replacement never opens a hole.
+// Under pressure sample more sets before evicting the oldest candidate.
 static nj_jit_entry *jit_entry_find(struct nj_jit *jit, const nj_method *m,
                                     nj_u4 pc, nj_u4 *slot) {
     nj_u4 hash = jit_hash(m, pc);
     nj_u4 first = hash % JIT_CODE_SETS;
     nj_u4 stride = (hash >> 9) | 1u;
     nj_u4 oldest = 0;
-    for (unsigned pass = 0; pass < 4; ++pass) {
+    for (unsigned pass = 0; pass < 16; ++pass) {
         unsigned start = ((first + pass * stride) % JIT_CODE_SETS) * NJ_JIT_CACHE_WAYS;
         for (unsigned i = start; i < start + NJ_JIT_CACHE_WAYS; ++i) {
             nj_jit_entry *e = &jit->entries[i];
-            if (e->code && e->method == m && e->pc == pc) {
+            if (!e->code) {
+                *slot = i;
+                return NULL;
+            }
+            if (e->method == m && e->pc == pc) {
                 *slot = i;
                 return e;
             }
-            nj_u4 age = !e->code || jit->code_refused[i] ? UINT32_MAX : jit->clock - e->last_use;
+            nj_u4 age = jit->code_refused[i] ? UINT32_MAX : jit->clock - e->last_use;
             if (age >= oldest) {
                 oldest = age;
                 *slot = i;
@@ -104,8 +168,8 @@ static void android_promote(struct nj_jit *jit, nj_jit_entry *e) {
     const nj_jit_entry *next = e->links[e->hot_exit];
     if (!jit->compiler || (next->pc == e->block.next_pc &&
         e->block.nfaults + next->block.nfaults > NJ_JIT_MAX_FAULTS)) return;
-    if (!android_submit(jit->compiler, jit->vm, e->method, e->pc, next->pc,
-                        next->block.next_pc, e - jit->entries, e->generation))
+    if (android_submit(jit->compiler, jit->vm, e->method, e->pc, next->pc,
+                       next->block.next_pc, e - jit->entries, e->generation) == COMPILE_FULL)
         e->streak = 0;
 }
 

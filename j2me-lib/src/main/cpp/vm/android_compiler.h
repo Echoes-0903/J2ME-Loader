@@ -100,14 +100,26 @@ void android_compiler_destroy(AndroidCompiler *c) {
     free(c);
 }
 
-// Keep the baseline executable until the VM installs a finished trace.
+// A zero trace requests the initial block. Promotions keep running their original code.
 int android_submit(AndroidCompiler *c, nj_vm *vm, const nj_method *m, nj_u4 pc,
                    nj_u4 trace, nj_u4 end, nj_u4 slot, nj_u4 generation) {
-    if (c->submitted - c->released == JOB_COUNT) return 0;
+    // A first compilation leaves the interpreter walking the entire block.
+    // Don't compile overlapping suffixes while that scan is in flight.
+    if (!trace) {
+        for (unsigned i = c->released; i != c->submitted; ++i) {
+            const AndroidTrace *pending = &c->slots[i % JOB_COUNT].trace;
+            if (pending->method == m && pc >= pending->pc && pc < pending->end)
+                return COMPILE_COVERED;
+        }
+    }
+    if (c->submitted - c->released == JOB_COUNT) return COMPILE_FULL;
     CompileSlot *work = &c->slots[c->submitted % JOB_COUNT];
-    if (!a64_scan_build(vm, m, pc, &work->scan, trace, end, 0)) return -1;
-    work->trace = (AndroidTrace){.slot = slot, .generation = generation};
+    if (!a64_scan_build(vm, m, pc, &work->scan, trace, end, 0)) return COMPILE_UNSUPPORTED;
+    if (!trace && work->scan.block.insns < NJ_JIT_MIN_BLOCK_INSNS && !work->scan.block.loop)
+        return COMPILE_SHORT;
+    work->trace = (AndroidTrace){.slot = slot, .generation = generation,
+        .method = trace ? NULL : m, .pc = pc, .end = work->scan.end};
     c->submitted++;
     sem_post(&c->work);
-    return 1;
+    return COMPILE_QUEUED;
 }

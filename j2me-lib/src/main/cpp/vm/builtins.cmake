@@ -689,6 +689,15 @@ int android_push_java(nj_vm *, nj_thread *, nj_method *, nj_u2, nj_value **, nj_
         nj_u4 op_pc;]=])
 
 # Link only compiled exits in the same method. Executable mappings stay RX.
+# Allocate and seal the replacement before releasing an occupied slot.
+set(jit_evict [=[    if (e->code) {
+        jit_method_remove(jit, e);
+        jit_map_forget(jit, e->method, e->pc);
+        port->code_free(port->ud, e->code, e->block.size);
+        jit->stats.code_bytes -= e->block.size;
+        jit->stats.code_evictions++;
+        memset(e, 0, sizeof(*e));
+    }]=])
 adapt_builtin(core/nj_jit
     # NJ_FUSION_ALLOWED compares the engine and JIT addresses.
     "struct nj_jit {" [=[#include "android_chain.h"
@@ -783,6 +792,13 @@ static int android_probe_candidate(nj_vm *vm, const nj_frame *fr, nj_u4 pc,
     const nj_method *m;
     nj_u2 *cell, v, *map;
     ticket->entry = NULL;]=]
+    "    if ((v & JIT_CELL_COMPILED) != 0u) {"
+    [=[    if (v == JIT_CELL_PENDING) {
+        android_collect(jit);
+        v = *cell;
+        if (v == JIT_CELL_PENDING) return 0;
+    }
+    if ((v & JIT_CELL_COMPILED) != 0u) {]=]
     # Leave hot sites retryable when this frame has spent its budget.
     # Cached code and allocation backoff take their usual paths.
     "    if ((v & JIT_CELL_STATE_MASK) == JIT_CELL_READY) {"
@@ -790,6 +806,13 @@ static int android_probe_candidate(nj_vm *vm, const nj_frame *fr, nj_u4 pc,
         if (android_compile_full(jit)) return 0;"
     "    if ((nj_u4)v + 1u < (nj_u4)NJ_JIT_HOT_THRESHOLD) {"
     [=[    if (!v) v = (nj_u2)(((vm->frames >> 2) & 127u) << 7);
+    // At capacity, let less frequent internal sites earn a second heat
+    // interval before evicting code. Keep counting in the same low bits.
+    if (pc && (v & 127u) == 127u && v < JIT_CELL_REFUSED &&
+        jit->stats.compiled_blocks >= NJ_JIT_CACHE_ENTRIES && android_heat_age(jit, v) >= 4) {
+        *cell = JIT_CELL_PROBATION;
+        return 0;
+    }
     if ((v & 127u) + 1u < android_heat_threshold(jit, pc, v)) {]=]
     "        e = jit_compile(jit, ticket->cell, fr->m, *pc);"
     "        nj_u4 started = android_compile_clock();
@@ -797,6 +820,7 @@ static int android_probe_candidate(nj_vm *vm, const nj_frame *fr, nj_u4 pc,
         android_charge_compile(jit, started, e != NULL);"
     "    /* Probe-only mode records"
     [=[    if (android_compile_full(jit)) return 0;
+    if (android_defer_block(jit, m, pc, cell, v)) return 0;
     return android_probe_hot(vm, m, pc, budget, cell, ticket);
 }
 
@@ -833,15 +857,26 @@ static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budg
 #include "android_cache.h"]=]
     "    nj_u4 set, slot = 0u;
     unsigned i, way;" "    nj_u4 slot = 0u;"
-    [=[    set = jit_hash(m, pc) % JIT_CODE_SETS;
+    "    set = jit_hash(m, pc) % JIT_CODE_SETS;
     way = jit->code_next[set];
     for (i = 0; i < NJ_JIT_CACHE_WAYS; ++i) {
         if (!jit->entries[set * NJ_JIT_CACHE_WAYS + i].code) { way = i; break; }
     }
     e = &jit->entries[set * NJ_JIT_CACHE_WAYS + way];
-    slot = (nj_u4)(e - jit->entries);]=]
-    "    e = &jit->entries[slot];"
-    "    jit->code_next[set] = (nj_u1)((way + 1u) % NJ_JIT_CACHE_WAYS);" ""
+    slot = (nj_u4)(e - jit->entries);
+${jit_evict}
+    jit->code_next[set] = (nj_u1)((way + 1u) % NJ_JIT_CACHE_WAYS);" ""
+    "    jit->code_refused[slot] = 0;"
+    "    return android_install(jit, cell, m, pc, slot, block, code, whole, receivers, arrays);
+}
+
+static nj_jit_entry *android_install(struct nj_jit *jit, nj_u2 *cell, const nj_method *m,
+        nj_u4 pc, nj_u4 slot, nj_jit_block block, void *code, int whole, nj_u4 receivers, nj_u4 arrays)
+{
+    nj_jit_entry *e = &jit->entries[slot];
+    const nj_port *port = jit->vm->port;
+${jit_evict}
+    jit->code_refused[slot] = 0;"
     "nj_jit_fn fn;" "AndroidBlock fn;"
     "    memcpy(&fn, &e->code, sizeof(fn));"
     "    e->last_use = ++jit->clock;

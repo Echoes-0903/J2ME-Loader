@@ -2,6 +2,9 @@
 
 typedef struct AndroidCompiler AndroidCompiler;
 typedef struct {
+    // A non-null method identifies a first compilation, without a reserved slot.
+    const nj_method *method;
+    nj_u4 pc, end;
     nj_u4 slot, generation;
     nj_jit_block block;
     void *code;
@@ -9,6 +12,7 @@ typedef struct {
 
 AndroidCompiler *android_compiler_create(const nj_port *port);
 void android_compiler_destroy(AndroidCompiler *);
+enum { COMPILE_SHORT = -2, COMPILE_UNSUPPORTED, COMPILE_FULL, COMPILE_QUEUED, COMPILE_COVERED };
 int android_submit(AndroidCompiler *, nj_vm *, const nj_method *, nj_u4 pc, nj_u4 trace,
                    nj_u4 end, nj_u4 slot, nj_u4 generation);
 AndroidTrace *android_completed(AndroidCompiler *);
