@@ -10,9 +10,9 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 
-/** J2ME state v1. Bind the entire payload (including NanoJ2ME's header) to the exact JAR and screen. */
+/** J2ME state v2. Bind the entire payload (including NanoJ2ME's header) to the exact JAR and screen. */
 final class VmStateFile {
-	private static final int MAGIC = 0x4A325301; // J2S + format version
+	private static final int MAGIC = 0x4A325302; // J2S + format version
 	private static final int SHA_BYTES = 32;
 	private final byte[] header;
 	private final int frameBytes;

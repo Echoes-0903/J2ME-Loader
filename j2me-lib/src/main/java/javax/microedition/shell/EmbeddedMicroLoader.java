@@ -28,6 +28,7 @@ final class EmbeddedMicroLoader extends MicroLoader {
 	MIDlet loadMIDlet(String mainClass) throws ClassNotFoundException, InstantiationException,
 			IllegalAccessException, NoSuchMethodException, InvocationTargetException, IOException {
 		if (app.rawJar == null) return super.loadMIDlet(mainClass);
+		AppClassLoader.setDataDir(app.directory);
 		return new PrivateMidlet(app.rawJar, mainClass, failure);
 	}
 

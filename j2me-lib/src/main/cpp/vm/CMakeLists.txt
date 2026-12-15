@@ -8,8 +8,9 @@ set(nano "${nanoj2me_SOURCE_DIR}")
 # Embed the interpreter without the standalone runner, client or platform ports.
 file(GLOB runtime "${nano}/src/core/*.c" "${nano}/src/midp/*.c"
                   "${nano}/src/gfx/*.c" "${nano}/src/zip/*.c")
+include(rms.cmake)
 add_library(j2me_vm SHARED vm.c ${runtime} "${nano}/src/port/common/nj_system_amr.c")
-target_include_directories(j2me_vm PRIVATE "${nano}/include" "${nano}/src/core" "${nano}/src/midp")
+target_include_directories(j2me_vm PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${nano}/include" "${nano}/src/core" "${nano}/src/midp")
 target_compile_definitions(j2me_vm PRIVATE NJ_PIXFMT=2 NJ_ENABLE_JIT=0
     NJ_ENABLE_AMR=0 NJ_ENABLE_SYSTEM_AMR=0 NJ_ENABLE_VIDEO=0 NJ_ENABLE_MP3=0
     NJ_ENABLE_MIDI=0 NJ_ENABLE_M3G=0 NJ_ENABLE_MASCOT=0)
