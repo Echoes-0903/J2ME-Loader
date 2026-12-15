@@ -2,6 +2,7 @@ package javax.microedition.shell;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -127,6 +128,9 @@ final class PrivateMidlet extends MIDlet {
 		protected void paint(Graphics g) {
 			synchronized (PrivateMidlet.this) {
 				if (!running) return;
+				// Budget the VM work inside the frame interval. A late frame starts a new
+				// interval on its next paint, without accumulating catch-up requests.
+				long nextFrame = SystemClock.uptimeMillis() + 16;
 				// Publish the saved frame before the scheduler can advance a timer or game loop.
 				int result = restoredFrame ? 1 : frame(handle, pixels, hasPointerEvents());
 				if (result <= 0) {
@@ -136,7 +140,7 @@ final class PrivateMidlet extends MIDlet {
 					return;
 				}
 				midletThread.removeCallbacks(repaint);
-				midletThread.postDelayed(repaint, 16);
+				midletThread.postAtTime(repaint, nextFrame);
 			}
 			g.drawRGB(pixels, 0, getWidth(), 0, 0, getWidth(), getHeight(), false);
 		}
