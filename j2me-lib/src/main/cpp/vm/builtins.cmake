@@ -32,7 +32,61 @@ adapt_builtin(core/nj_lib_system
 # IMPLICIT lists may override SELECT_COMMAND via setSelectCommand.
 adapt_builtin(midp/nj_lib_lcdui
     [=[nj_ref sel = rgets(vm, NJ_C_LIST, "SELECT_COMMAND", D_CMD);]=]
-    [=[nj_ref sel = rget(vm, d, NJ_C_LIST, "lsSelect", D_CMD);]=])
+    [=[nj_ref sel = rget(vm, d, NJ_C_LIST, "lsSelect", D_CMD);]=]
+
+    # Put the implicit action and the default Alert dismiss command on the
+    # same soft-key bar used for both keyboard and pointer dispatch.
+    [=[    *left = *right = NULL;
+    if (!arr) {]=]
+    [=[    *left = *right = NULL;
+    if (isa(vm, displayable, NJ_C_LIST))
+        *left = rget(vm, displayable, NJ_C_LIST, "lsSelect", D_CMD);
+    if (!arr && isa(vm, displayable, NJ_C_ALERT))
+        *left = rgets(vm, NJ_C_ALERT, "DISMISS_COMMAND", D_CMD);
+    if (!arr) {]=]
+    [=[    *left = best[0] ? best[0] : best[1];]=]
+    [=[    if (*left) {
+        *right = best[1] ? best[1] : best[0];
+        return;
+    }
+    *left = best[0] ? best[0] : best[1];]=]
+    [=[        return 0;
+    }
+    return screen_command_activate(vm, d, 0);]=]
+    [=[        nj_ref next = rget(vm, nj_midp_display(vm), NJ_C_DISPLAY, F_DISP_ALERT, D_DISPLAY);
+        return next && next != d && nj_midp_set_current(vm, next) == NJ_OK;
+    }
+    return screen_command_activate(vm, d, 0);]=]
+
+    # Hit testing must use the same scroll offset, fonts and ticker as list_render.
+    "static void list_render(nj_vm *vm, nj_gfx *g, nj_ref list, ui_frame *uf)"
+    [=[static int list_scroll(int count, int selected, int rows)
+{
+    int first = selected - rows / 2;
+    if (first > count - rows) first = count - rows;
+    return first > 0 ? first : 0;
+}
+
+static void list_render(nj_vm *vm, nj_gfx *g, nj_ref list, ui_frame *uf)]=]
+    [=[    int maxscroll = (int)n - maxrows;
+
+    if (maxscroll < 0) {
+        maxscroll = 0;
+    }
+    uf->scroll = (int)sel - maxrows / 2;
+    if (uf->scroll > maxscroll) { uf->scroll = maxscroll; }
+    if (uf->scroll < 0) { uf->scroll = 0; }]=]
+    [=[    uf->scroll = list_scroll(n, sel, maxrows);]=]
+    "static int nj_midp_pointer_inner(nj_vm *vm, int x, int y, int kind);"
+    [=[#include "android_lcdui.h"
+static int nj_midp_pointer_inner(nj_vm *vm, int x, int y, int kind);]=]
+    "            /* A new screen must not inherit the previous game's flush rate. */"
+    [=[            vm->ptr_owner_plus1 = 0;
+            /* A new screen must not inherit the previous game's flush rate. */]=]
+    "    /* Built-in editors must focus the row under the finger."
+    [=[    int handled = screen_pointer(vm, d, x, y, kind);
+    if (handled >= 0) return handled;
+    /* Built-in editors must focus the row under the finger.]=])
 
 # Loader.load(String) may refer directly to a texture. Reuse the existing
 # external-image path and return the single Image2D as an Object3D array.
@@ -233,3 +287,42 @@ static const nj_builtin_method xf_methods[] = {
             break;
         }
         case M3_CMD_FLUSH: {]=])
+
+# Reuse the scheduler's per-thread exception root and monitor reacquisition.
+adapt_builtin(core/nj_lib_thread
+    "NJFN(thread_sleep)"
+    [=[#include "android_interrupt.h"
+NJFN(thread_sleep)]=]
+    "    return nj_thread_sleep(vm, th, ms);"
+    [=[    if (take_interrupt(vm, th)) return nj_throw(vm, "java/lang/InterruptedException", NULL);
+    return nj_thread_sleep(vm, th, ms);]=]
+    "            /* Park the caller until that thread dies;"
+    [=[            if (take_interrupt(vm, th)) return nj_throw(vm, "java/lang/InterruptedException", NULL);
+            /* Park the caller until that thread dies;]=]
+    [=[    nj_field *f = fld(vm, "interrupted", "Z");
+    if (f) {
+        nj_field_write_int(vm, NJ_THIS(args), f, 1);
+    }
+    return NJ_OK;]=]
+    [=[    return interrupt_thread(vm, NJ_THIS(args));]=])
+
+adapt_builtin(core/nj_thread
+    "nj_status nj_vm_monitor_wait(nj_vm *vm, nj_thread *t, nj_ref obj, nj_s8 timeout_ms)"
+    [=[#include "android_interrupt.h"
+nj_status nj_vm_monitor_wait(nj_vm *vm, nj_thread *t, nj_ref obj, nj_s8 timeout_ms)]=]
+    "    t->wait_depth = t->mon_depth[i];"
+    [=[    if (take_interrupt(vm, t)) return nj_throw(vm, "java/lang/InterruptedException", NULL);
+    t->wait_depth = t->mon_depth[i];]=])
+
+adapt_builtin(core/nj_interp
+    [=[    for (;;) {
+        nj_u1 op;
+        nj_u4 op_pc;]=]
+    [=[    if (th->pending_exc) {
+        vm->exception = th->pending_exc;
+        th->pending_exc = NULL;
+        goto do_unwind;
+    }
+    for (;;) {
+        nj_u1 op;
+        nj_u4 op_pc;]=])

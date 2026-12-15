@@ -265,8 +265,11 @@ Java_javax_microedition_shell_PrivateMidlet_input(JNIEnv *env, jclass cls, jlong
                                                  jint phase, jint key, jint x, jint y) {
     nj_vm *vm = ((Runtime *)handle)->vm;
     nj_vm_set_halt_after_ms(vm, 2000);
-    if (!key) nj_midp_pointer(vm, x, y, phase);
-    else if (phase == 2) nj_midp_key_repeat(vm, key_id(key));
+    if (!key) {
+        // A tap can switch Displayables. Never release it on the new screen.
+        if (phase == NJ_POINTER_DOWN || vm->ptr_owner_plus1)
+            nj_midp_pointer_multi(vm, 0, x, y, phase);
+    } else if (phase == 2) nj_midp_key_repeat(vm, key_id(key));
     else nj_midp_key(vm, key_id(key), phase);
     nj_vm_set_halt_after_ms(vm, 0);
 }
