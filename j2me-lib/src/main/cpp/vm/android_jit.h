@@ -208,7 +208,7 @@ static int android_pair(const a64_bytecode *p) {
 }
 
 
-// x3 is the fourth block argument. Save it in x6 before w3 counts bytecodes.
+// Load the VM from the chain context before w3 starts counting bytecodes.
 // Read the live VM fields so no heap, static slot or object address is baked into code.
 enum { A64_VM = 6 };
 

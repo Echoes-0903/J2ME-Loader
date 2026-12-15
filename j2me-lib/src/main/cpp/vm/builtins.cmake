@@ -531,6 +531,14 @@ adapt_builtin(core/nj_interp
                 DISPATCH();
             }
             if (op != 0xb8 && e->kind == NJ_LINK_METHOD_STATIC) {]=]
+    # Non-synchronized Java calls can push the frame directly after resolution.
+    "            st = interp_invoke(vm, th, target, total, &sp, &pushed);"
+    [=[            if (target->code && !(target->flags & NJ_ACC_SYNCHRONIZED)) {
+                if (nj_frame_push(vm, th, target, sp - total, total) != NJ_OK) goto do_unwind;
+                RELOAD();
+                DISPATCH();
+            }
+            st = interp_invoke(vm, th, target, total, &sp, &pushed);]=]
     # Only publish pc/sp for class initialization if it can still run Java.
     "if (njgf_e_->kind == NJ_LINK_FIELD_STATIC) {"
     "if (njgf_e_->kind == NJ_LINK_FIELD_STATIC && njgf_f_->owner->state != NJ_CLASS_READY) {"
@@ -552,24 +560,76 @@ adapt_builtin(core/nj_interp
         nj_u1 op;
         nj_u4 op_pc;]=])
 
-# Android's ARM64 blocks take the live VM in x3 in addition to the standard arguments.
+# Link only compiled exits in the same method. Executable mappings stay RX.
 adapt_builtin(core/nj_jit
-    # Keep frequently called methods resident without increasing the executable page budget.
-    "    nj_u4 pc;" "    nj_u4 pc, last_use;"
-    "    nj_u1 code_next[JIT_CODE_SETS];" ""
-    "    way = jit->code_next[set];" "    way = 0;"
-    "        if (!jit->entries[set * NJ_JIT_CACHE_WAYS + i].code) { way = i; break; }"
-    [=[        nj_jit_entry *ways = &jit->entries[set * NJ_JIT_CACHE_WAYS];
-        if (!ways[i].code) { way = i; break; }
-        if (jit->usage_tick - ways[i].last_use > jit->usage_tick - ways[way].last_use) way = i;]=]
+    "    nj_u4 pc;" "    nj_u4 pc, last_use;
+    struct nj_jit_entry *links[NJ_JIT_MAX_EXITS];"
+    "    nj_u1 code_next[JIT_CODE_SETS];" "    nj_u4 clock;"
+    "        const nj_jit_entry *e = &jit->entries[i];"
+    [=[        nj_jit_entry *e = &jit->entries[i];
+        if (e->method == remove->method) {
+            for (unsigned j = 0; j < e->block.nexits; ++j)
+                if (e->links[j] == remove) e->links[j] = NULL;
+        }]=]
+    [=[static nj_jit_entry *jit_entry_find(struct nj_jit *jit, const nj_method *m,
+                                    nj_u4 pc, nj_u4 *slot_out)
+{
+    nj_u4 set = jit_hash(m, pc) % JIT_CODE_SETS;
+    unsigned i;
+    for (i = 0; i < NJ_JIT_CACHE_WAYS; ++i) {
+        nj_jit_entry *e = &jit->entries[set * NJ_JIT_CACHE_WAYS + i];
+        if (e->code && e->method == m && e->pc == pc) {
+            if (slot_out) *slot_out = (nj_u4)(e - jit->entries);
+            return e;
+        }
+    }
+    return NULL;
+}]=]
+    [=[#include "android_chain.h"
+#include "android_cache.h"]=]
+    "    nj_u4 set, slot = 0u;
+    unsigned i, way;" "    nj_u4 slot = 0u;"
+    [=[    set = jit_hash(m, pc) % JIT_CODE_SETS;
+    way = jit->code_next[set];
+    for (i = 0; i < NJ_JIT_CACHE_WAYS; ++i) {
+        if (!jit->entries[set * NJ_JIT_CACHE_WAYS + i].code) { way = i; break; }
+    }
+    e = &jit->entries[set * NJ_JIT_CACHE_WAYS + way];
+    slot = (nj_u4)(e - jit->entries);]=]
+    "    e = &jit->entries[slot];"
     "    jit->code_next[set] = (nj_u1)((way + 1u) % NJ_JIT_CACHE_WAYS);" ""
+    "nj_jit_fn fn;" "AndroidBlock fn;"
     "    memcpy(&fn, &e->code, sizeof(fn));"
-    [=[    e->last_use = jit->usage_tick;
-    memcpy(&fn, &e->code, sizeof(fn));]=]
-    "nj_jit_fn fn;" "nj_u4 (*fn)(nj_value *, nj_value *, nj_u4, nj_vm *);"
-    "fn(incoming, fr->locals, budget)" "fn(incoming, fr->locals, budget, vm)")
+    "    e->last_use = ++jit->clock;
+    memcpy(&fn, &e->code, sizeof(fn));"
+    [=[    r = fn(incoming, fr->locals, budget);
+    JIT_COUNT(jit, executed_blocks, 1u);]=]
+    [=[    AndroidChain chain = {android_finish, vm, fr, e, incoming, 0, 1};
+    r = fn((uintptr_t)incoming, fr->locals, budget, &chain);
+    JIT_COUNT(jit, executed_blocks, chain.blocks);
+    JIT_COUNT(jit, bytecodes, chain.done);
+    if (chain.done) {
+        e = chain.entry;
+        incoming = chain.sp;
+        budget -= chain.done;
+    }]=]
+    # A fault in a linked successor must not disable the original probe cell.
+    "if (ticket->cell) *ticket->cell = JIT_CELL_REFUSED;"
+    "if (!chain.done && ticket->cell) *ticket->cell = JIT_CELL_REFUSED;"
+    "            *sp = incoming;
+            return 0u;"
+    "            *sp = incoming;
+            return chain.done;"
+    "        return completed;" "        return chain.done + completed;")
 
 adapt_builtin(core/nj_jit_arm64
+    "    int fp_used;" "    int fp_used, linkable;"
+    "    s->block.size = 0u;" [=[    s->block.size = 0u;
+    for (i = 0; i < s->block.nexits; ++i) {
+        nj_u4 dst = pc + s->block.exits[i].pc_off;
+        if (dst != pc && dst < m->code_len && nj_jit_opcode_candidate(m->code[dst]))
+            s->linkable = 1;
+    }]=]
     "    unsigned nfixups;" "    unsigned nfixups;
     nj_u1 local_reg[32];
     nj_u4 write_back;"
@@ -579,7 +639,8 @@ adapt_builtin(core/nj_jit_arm64
     int bounds_checked;
     int receiver_id, alt_receiver_id;"
     "static int a64_decode(nj_vm"
-    [=[#include "android_jit.h"
+    [=[#include "android_chain.h"
+#include "android_jit.h"
 
 static int a64_decode(nj_vm]=]
     "    b->local = 0u;" "    b->local = 0u;
@@ -649,20 +710,26 @@ int nj_arm64_compile(nj_vm *vm,]=]
     # common epilogue on every exit, including faults and budget exhaustion.
     "    int fp = s->fp_used;" "    int fp = s->fp_used;
     unsigned spills = s->njumps ? android_block_locals(w, s->ins, s->label, s->n, s->loop) : 0;"
-    "    if (fp) reserve += 8u;" "    if (fp || spills) reserve += 4u + 4u * (fp + spills);"
+    "    if (fp) reserve += 8u;" "    if (fp || spills || s->linkable) reserve += 4u + 4u * (fp + spills) + 8u * s->linkable;"
     "    if (fp) a64_fp_save(w);" "    if (fp) a64_fp_save(w);
     if (s->njumps) android_transfer_locals(w, 0);"
     [=[        if (fp)
             a64_branch(w, A64_FIX_EPILOGUE, 0u);]=]
-    [=[        if (fp || spills)
+    [=[        if (fp || spills || s->linkable)
             a64_branch(w, A64_FIX_EPILOGUE, 0u);]=]
     [=[    if (fp) {
         epilogue_at = w->used;
-        a64_fp_restore(w);]=]
-    [=[    if (fp || spills) {
+        a64_fp_restore(w);
+        a64_u32(w, 0xd65f03c0u); /* ret x30 */]=]
+    [=[    if (fp || spills || s->linkable) {
         epilogue_at = w->used;
         if (spills) android_transfer_locals(w, 1);
-        if (fp) a64_fp_restore(w);]=]
+        if (fp) a64_fp_restore(w);
+        if (s->linkable) {
+            a64_u32(w, 0xaa1103e3u); // mov x3, x17
+            a64_load(w, 16, 17, offsetof(AndroidChain, finish), 1);
+            a64_u32(w, 0xd61f0200u); // br x16, preserving the original return address
+        } else a64_u32(w, 0xd65f03c0u);]=]
     "    int local = (int)b->local * A64_SLOT_BYTES;"
     "    int local = (int)b->local * A64_SLOT_BYTES;
     if (android_emit_local(w, b, top)) return;"
@@ -698,7 +765,8 @@ int nj_arm64_compile(nj_vm *vm,]=]
             }
             a64_emit(w, &s->ins[i], pair, s->delta[i], fault);]=]
     "/* bti c */" "/* bti c */
-    a64_u32(w, 0xaa0303e0u | A64_VM); /* mov x6, x3 */"
+    if (s->linkable) a64_u32(w, 0xaa0303f1u); /* mov x17, x3 */
+    a64_load(w, A64_VM, 3, offsetof(AndroidChain, vm), 1);"
 
     # ARM64 checks the divisor before writing either operand. Its fault exit
     # already records the exact PC, stack delta and completed bytecode count.

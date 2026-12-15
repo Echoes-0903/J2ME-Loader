@@ -69,8 +69,13 @@ final class VmRms {
 		}
 	}
 
-	static void delete(String name) throws RecordStoreException {
-		RecordStore.deleteRecordStore(name);
+	static boolean delete(String name) throws RecordStoreException {
+		try {
+			RecordStore.deleteRecordStore(name);
+			return true;
+		} catch (RecordStoreNotFoundException missing) {
+			return false;
+		}
 	}
 
 	static String[] list() {

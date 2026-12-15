@@ -93,9 +93,12 @@ static nj_status android_delete(nj_vm *vm, nj_ref name) {
     JNIEnv *env = begin_rms(vm);
     if (!env) return NJ_ERR;
     jclass cls = (*env)->FindClass(env, RMS_CLASS);
-    jmethodID remove = (*env)->GetStaticMethodID(env, cls, "delete", "(Ljava/lang/String;)V");
-    (*env)->CallStaticVoidMethod(env, cls, remove, rms_name(env, name));
-    return end_rms(env, vm, 1) ? NJ_OK : NJ_ERR;
+    jmethodID remove = (*env)->GetStaticMethodID(env, cls, "delete", "(Ljava/lang/String;)Z");
+    jboolean deleted = (*env)->CallStaticBooleanMethod(env, cls, remove, rms_name(env, name));
+    if (!end_rms(env, vm, 1)) return NJ_ERR;
+    if (!deleted)
+        return nj_throw(vm, "javax/microedition/rms/RecordStoreNotFoundException", "record store not found");
+    return NJ_OK;
 }
 
 static nj_status android_list(nj_vm *vm, nj_value *ret) {
