@@ -7,8 +7,9 @@ import androidx.annotation.Keep;
 
 import java.io.ByteArrayInputStream;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.FutureTask;
 
 import javax.microedition.media.Manager;
@@ -20,7 +21,9 @@ import javax.microedition.media.control.VolumeControl;
 final class VmAudio {
 	// Only the VM accesses the map. The worker owns the player until start finishes.
 	private final LongSparseArray<FutureTask<Player>> active = new LongSparseArray<>();
-	private final ExecutorService effects = Executors.newSingleThreadExecutor(r -> new Thread(r, "VM sound effects"));
+	// Overlap independent preparations without creating a thread per sound.
+	private final ThreadPoolExecutor effects = new ThreadPoolExecutor(2, 2, 0, TimeUnit.MILLISECONDS,
+			new LinkedBlockingQueue<>(), r -> new Thread(r, "VM sound effects"));
 
 	long start(long key, byte[] data, String type, long time, boolean loop, int level) {
 		FutureTask<Player> task = new FutureTask<>(() -> play(data, type, time, loop, level));
@@ -102,14 +105,30 @@ final class VmAudio {
 		return -1;
 	}
 
-	void stop(long key) {
-		Player player = player(key);
+	long stop(long key) {
+		FutureTask<Player> task = active.get(key);
+		if (task == null) return 0;
+		// Only zero-position starts can be queued. Once a worker owns the
+		// task, join it so a late start cannot outlive stop or restore.
+		Player player = !task.isDone() && effects.remove(task) ? null : player(key);
 		active.remove(key);
-		if (player != null) player.close();
+		if (player == null) return 0;
+		long position = Math.max(0, player.getMediaTime());
+		player.close();
+		return position;
 	}
 
 	void close() {
-		for (int i = active.size() - 1; i >= 0; --i) stop(active.keyAt(i));
+		// Remove waiting starts before joining either worker. Leave queued
+		// releases alone so completed players are still closed.
+		for (int i = active.size() - 1; i >= 0; --i) {
+			if (effects.remove(active.valueAt(i))) active.removeAt(i);
+		}
+		for (int i = 0; i < active.size(); i++) {
+			Player player = player(active.keyAt(i));
+			if (player != null) player.close();
+		}
+		active.clear();
 		effects.shutdown();
 	}
 }

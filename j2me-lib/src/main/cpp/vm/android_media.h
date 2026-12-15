@@ -65,10 +65,9 @@ static nj_u4 audio_time(void *ud, void *handle) {
 static void audio_stop(void *ud, void *handle) {
     Runtime *runtime = ud;
     if (!r_z(runtime->vm, handle, F_P_OPEN)) return;
-    audio_time(ud, handle);
     JNIEnv *env = audio_env(runtime);
-    jmethodID stop = audio_method(env, runtime, "stop", "(J)V");
-    (*env)->CallVoidMethod(env, runtime->audio, stop, (jlong)handle);
+    jmethodID stop = audio_method(env, runtime, "stop", "(J)J");
+    w_j(runtime->vm, handle, F_P_TIME, (*env)->CallLongMethod(env, runtime->audio, stop, (jlong)handle));
     w_z(runtime->vm, handle, F_P_OPEN, 0);
 }
 
