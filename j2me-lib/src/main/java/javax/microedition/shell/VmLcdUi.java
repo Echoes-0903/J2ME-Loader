@@ -1,6 +1,8 @@
 package javax.microedition.shell;
 
+import android.graphics.Bitmap;
 import android.os.SystemClock;
+import android.util.LongSparseArray;
 
 import java.util.ArrayList;
 
@@ -12,6 +14,8 @@ final class VmLcdUi {
 	private final ArrayList<LcdUiState.Command> commands = new ArrayList<>();
 	private final ArrayList<LcdUiState.Option> options = new ArrayList<>();
 	private final ArrayList<LcdUiState.Item> items = new ArrayList<>();
+	private final LongSparseArray<Bitmap> images = new LongSparseArray<>();
+	private Bitmap itemImage;
 	private String title, ticker, text, screenClass;
 	private int choiceType, timeout, constraints, maxSize;
 	private long dismissCommand;
@@ -30,6 +34,7 @@ final class VmLcdUi {
 		long id = current(handle);
 		if (id == 0) {
 			if (state != null) {
+				images.clear();
 				state = null;
 				session.publishVmUi(null);
 			}
@@ -41,6 +46,7 @@ final class VmLcdUi {
 		commands.clear();
 		options.clear();
 		dismissCommand = 0;
+		if (state == null || id != state.getScreenId()) images.clear();
 		items.clear();
 		read(handle);
 		LcdUiState.ScreenType type;
@@ -105,18 +111,31 @@ final class VmLcdUi {
 		this.timeout = timeout;
 	}
 
+	private boolean image(long key, int width, int[] pixels) {
+		if (pixels == null) {
+			itemImage = images.get(key);
+		} else {
+			itemImage = Bitmap.createBitmap(pixels, width, pixels.length / width, Bitmap.Config.ARGB_8888);
+			if (images.size() > 0 && (images.keyAt(0) >>> 32) != (key >>> 32)) images.clear();
+			images.put(key, itemImage);
+		}
+		return itemImage != null;
+	}
+
 	// Native emits an item's options and commands first. Item copies both lists.
 	private void item(long id, String name, String label, String text, int appearance,
 			int constraints, int maxSize, int choiceType) {
 		LcdUiState.ItemType type;
 		switch (name) {
 			case "ChoiceGroup": type = LcdUiState.ItemType.CHOICE; break;
+			case "ImageItem": type = LcdUiState.ItemType.IMAGE; break;
 			case "TextField": type = LcdUiState.ItemType.TEXT_FIELD; break;
 			default: type = LcdUiState.ItemType.STRING;
 		}
 		items.add(new LcdUiState.Item(id, type, "javax.microedition.lcdui." + name,
-				label, text, null, options, commands, appearance, constraints, maxSize,
+				label, text, itemImage, options, commands, appearance, constraints, maxSize,
 				choiceType, 0, 0, false, 0, 0, 0, 0));
+		itemImage = null;
 		options.clear();
 		commands.clear();
 		dismissCommand = 0;

@@ -73,6 +73,9 @@ static jlong ui_current(Runtime *rt) {
             if (isa(vm, it, NJ_C_CHOICEGROUP)) {
                 if (ui_has_images(rget(vm, it, NJ_C_CHOICEGROUP, "cgImages", D_IMGARR),
                                   fget(vm, it, NJ_C_CHOICEGROUP, "cgCount", D_INT))) return 0;
+            } else if (isa(vm, it, NJ_C_IMAGEITEM)) {
+                nj_ref img = rget(vm, it, NJ_C_IMAGEITEM, "iiImage", D_IMAGE);
+                if (img && fget(vm, img, NJ_C_IMAGE, F_IMG_MUT, D_BOOL)) return 0;
             } else if (!isa(vm, it, NJ_C_TEXTFIELD) && !isa(vm, it, NJ_C_STRINGITEM)) return 0;
         }
     } else if (!isa(vm, d, NJ_C_TEXTBOX)) return 0;
@@ -146,6 +149,7 @@ Java_javax_microedition_shell_VmLcdUi_read(JNIEnv *env, jobject self, jlong hand
     } else if (isa(vm, d, NJ_C_FORM)) {
         jmethodID item = (*env)->GetMethodID(env, cls, "item",
                 "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;IIII)V");
+        jmethodID image = (*env)->GetMethodID(env, cls, "image", "(JI[I)Z");
         nj_ref items = rget(vm, d, NJ_C_FORM, "fmItems", D_ITEMARR);
         int count = fget(vm, d, NJ_C_FORM, "fmCount", D_INT);
         for (int i = 0; i < count; ++i) {
@@ -168,6 +172,25 @@ Java_javax_microedition_shell_VmLcdUi_read(JNIEnv *env, jobject self, jlong hand
                 value = rget(vm, it, NJ_C_TEXTFIELD, "tfText", D_STR);
                 constraints = fget(vm, it, NJ_C_TEXTFIELD, "tfConstraints", D_INT);
                 max = fget(vm, it, NJ_C_TEXTFIELD, "tfMax", D_INT);
+            } else if (isa(vm, it, NJ_C_IMAGEITEM)) {
+                name = "ImageItem";
+                value = rget(vm, it, NJ_C_IMAGEITEM, "iiAlt", D_STR);
+                mode = fget(vm, it, NJ_C_IMAGEITEM, "iiAppearance", D_INT);
+                nj_ref img = rget(vm, it, NJ_C_IMAGEITEM, "iiImage", D_IMAGE);
+                if (img) {
+                    // Immutable image offsets are reusable only until the next collection.
+                    jlong key = ((jlong)vm->heap.gc_count << 32) | ui_id(vm, img);
+                    jboolean cached = (*env)->CallBooleanMethod(env, self, image, key, 0, NULL);
+                    if ((*env)->ExceptionCheck(env)) return;
+                    nj_image view;
+                    if (!cached && nj_midp_image_view(vm, img, &view)) {
+                        int size = view.width * view.height;
+                        jintArray pixels = (*env)->NewIntArray(env, size);
+                        if (!pixels) return;
+                        (*env)->SetIntArrayRegion(env, pixels, 0, size, (const jint *)view.pixels);
+                        (*env)->CallBooleanMethod(env, self, image, key, view.width, pixels);
+                    }
+                }
             } else {
                 name = "StringItem";
                 value = rget(vm, it, NJ_C_STRINGITEM, "siText", D_STR);
