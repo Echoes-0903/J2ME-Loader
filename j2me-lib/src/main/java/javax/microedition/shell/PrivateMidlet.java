@@ -45,6 +45,7 @@ final class PrivateMidlet extends MIDlet {
 		long replacement = restore(handle, payload, canvas.pixels, running, canvas.hasPointerEvents());
 		if (replacement == 0) return false;
 		handle = replacement;
+		if (session.vmUi != null) session.vmUi.refresh(handle, true);
 		restoredFrame = true;
 		canvas.wakeAt = canvas.nextTick = 0;
 		if (running) midletThread.post(repaint);
@@ -102,6 +103,12 @@ final class PrivateMidlet extends MIDlet {
 		}
 	}
 
+	synchronized void dispatchUiAction(LcdUiAction action) {
+		if (!running || handle == 0) return;
+		session.vmUi.apply(handle, action);
+		canvas.wakeAt = 0;
+	}
+
 	private synchronized void send(int phase, int key, int x, int y) {
 		if (!running) return;
 		input(handle, phase, key, x, y);
@@ -123,6 +130,10 @@ final class PrivateMidlet extends MIDlet {
 		boolean frameReady;
 
 		boolean shouldPublish(ExternalVideoOutput output) {
+			if (session.vmUi != null && session.vmUi.visible()) {
+				lastOutput = null;
+				return false;
+			}
 			boolean publish = changed || lastOutput != output;
 			lastOutput = output;
 			return publish;
@@ -167,7 +178,9 @@ final class PrivateMidlet extends MIDlet {
 				// Align the nearest tick to a pending timer instead of missing it by a millisecond.
 				if (wakeAt > nextFrame && wakeAt - nextFrame <= 500 / TICKS_PER_SECOND) nextFrame = wakeAt;
 				midletThread.postAtTime(repaint, nextFrame);
-				changed = result == 1 || lastOutput == null;
+				if (session.vmUi != null) session.vmUi.refresh(handle, false);
+				changed = (result == 1 || lastOutput == null)
+						&& (session.vmUi == null || !session.vmUi.visible());
 				restoredFrame = false;
 			}
 			if (changed) g.drawRGB(pixels, 0, getWidth(), 0, 0, getWidth(), getHeight(), false);

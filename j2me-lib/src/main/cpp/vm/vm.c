@@ -398,6 +398,7 @@ Java_javax_microedition_shell_PrivateMidlet_restore(JNIEnv *env, jclass cls, jlo
     else if (!lifecycle(next, JNI_FALSE) || !nj_vm_running(vm)) goto fail;
     (*env)->SetIntArrayRegion(env, pixels, 0, bytes / 4, (const jint *)vm->screen.pixels);
     // Do not call the discarded guest's destroyApp: it can write stale progress.
+    next->screen_id = old->screen_id + 1;
     dispose(env, old);
     return (jlong)next;
 fail:

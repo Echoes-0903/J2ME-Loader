@@ -6,6 +6,8 @@
 # The host supplies these interfaces at runtime. Keep callback and session method names.
 -keep class * implements com.ponyemu.j2me.api.J2mePlugin$Session { public *; }
 
+-keep class javax.microedition.shell.VmLcdUi { *; }
+
 # MIDlets link against the original names of vendor APIs at runtime.
 -keep class javax.bluetooth.** { *; }
 -keep class javax.obex.** { *; }

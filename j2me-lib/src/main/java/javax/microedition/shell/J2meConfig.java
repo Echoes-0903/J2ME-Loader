@@ -68,6 +68,15 @@ public final class J2meConfig {
 
 	private boolean privateVmEnabled;
 	private boolean arm64JitEnabled;
+	private boolean privateLcdUiEnabled = true;
+
+	public void setPrivateLcdUiEnabled(boolean enabled) {
+		privateLcdUiEnabled = enabled;
+	}
+
+	boolean isPrivateLcdUiEnabled() {
+		return privateLcdUiEnabled;
+	}
 
 	public void setArm64JitEnabled(boolean enabled) {
 		arm64JitEnabled = enabled;

@@ -39,7 +39,7 @@ import javax.microedition.util.ContextHolder;
 
 /** A single embedded MIDlet session owned by an ordinary Android Activity. */
 public final class J2meSession implements J2meHost, AutoCloseable {
-	private static final long LCDUI_REFRESH_INTERVAL_MS = 100;
+	static final long LCDUI_REFRESH_INTERVAL_MS = 100;
 	private static final long LIFECYCLE_TIMEOUT_SECONDS = 5;
 
 	public enum State {
@@ -169,6 +169,8 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 	private volatile boolean finished;
 	private volatile Displayable current;
 	private LcdUiBridge.Capture currentUiCapture;
+	VmLcdUi vmUi;
+	private long publishedVmScreen;
 	private String currentUiFingerprint;
 	private long uiRevision;
 	private volatile ExternalVideoOutput videoOutput;
@@ -254,6 +256,7 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 		MediaRuntimeAudio.setHostPaused(true);
 		boolean privateVm = config.isPrivateVmEnabled();
 		boolean jit = privateVm && config.isArm64JitEnabled();
+		if (privateVm && config.isPrivateLcdUiEnabled()) vmUi = new VmLcdUi(this);
 		setState(State.PREPARING);
 
 		worker.execute(() -> {
@@ -637,6 +640,14 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 			throw new NullPointerException("LCDUI action is required");
 		}
 		long revision = lifecycleGate.revision();
+		Displayable target = current;
+		if (vmUi != null && target instanceof PrivateMidlet.VmCanvas) {
+			Display.postEvent(RunnableEvent.getInstance(() -> {
+				if (target == current && lifecycleGate.isCurrent(revision) && canAdvanceFrame())
+					((PrivateMidlet.VmCanvas) target).owner().dispatchUiAction(action);
+			}));
+			return;
+		}
 		mainHandler.post(() -> {
 			if (!lifecycleGate.isCurrent(revision) || !lifecycleGate.acceptsOutput()) return;
 			if (LcdUiBridge.dispatch(currentUiCapture, action)) {
@@ -839,7 +850,23 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 		}
 	}
 
+	void publishVmUi(LcdUiState screen) {
+		mainHandler.post(() -> {
+			if (isTerminal() || !(current instanceof PrivateMidlet.VmCanvas)) return;
+			if (screen == null) {
+				closeLcdUi();
+			} else {
+				publishedVmScreen = screen.getScreenId();
+				callbacks.onLcdUiStateChanged(screen);
+			}
+		});
+	}
+
 	private void closeLcdUi() {
+		if (publishedVmScreen != 0) {
+			callbacks.onLcdUiClosed(publishedVmScreen);
+			publishedVmScreen = 0;
+		}
 		mainHandler.removeCallbacks(uiRefresh);
 		LcdUiBridge.Capture capture = currentUiCapture;
 		currentUiCapture = null;

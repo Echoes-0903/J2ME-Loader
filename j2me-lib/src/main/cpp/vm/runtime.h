@@ -12,6 +12,7 @@ typedef struct {
     jobject audio;
     nj_u4 frozen_at;
     nj_u4 offset;
+    jlong screen_id;
     int frozen;
     int guest_paused;
     int jit_failed;

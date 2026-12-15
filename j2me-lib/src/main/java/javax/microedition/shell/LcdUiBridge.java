@@ -125,7 +125,7 @@ final class LcdUiBridge {
 				ticker == null ? null : ticker.getString(), commands, items, options,
 				choiceType, text, constraints, maxSize, image, timeout, alertIndicator,
 				dismissible, "");
-		LcdUiState state = copyWithFingerprint(draft, fingerprint(draft));
+		LcdUiState state = withFingerprint(draft);
 		return new Capture(displayable, state, commandTargets, itemTargets);
 	}
 
@@ -333,7 +333,8 @@ final class LcdUiBridge {
 		return (objectId(owner) << 32) ^ objectId(command);
 	}
 
-	private static LcdUiState copyWithFingerprint(LcdUiState state, String fingerprint) {
+	static LcdUiState withFingerprint(LcdUiState state) {
+		String fingerprint = fingerprint(state);
 		return new LcdUiState(state.getScreenId(), state.getRevision(),
 				state.getScreenType(), state.getClassName(), state.getTitle(),
 				state.getTicker(), state.getCommands(), state.getItems(), state.getOptions(),

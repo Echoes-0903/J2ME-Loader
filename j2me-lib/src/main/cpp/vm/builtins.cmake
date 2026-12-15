@@ -82,6 +82,7 @@ static void list_render(nj_vm *vm, nj_gfx *g, nj_ref list, ui_frame *uf)]=]
 static int nj_midp_pointer_inner(nj_vm *vm, int x, int y, int kind);]=]
     "            /* A new screen must not inherit the previous game's flush rate. */"
     [=[            vm->ptr_owner_plus1 = 0;
+            ((Runtime *)vm->port->ud)->screen_id++;
             /* A new screen must not inherit the previous game's flush rate. */]=]
     "    /* Built-in editors must focus the row under the finger."
     [=[    int handled = screen_pointer(vm, d, x, y, kind);
@@ -419,10 +420,58 @@ adapt_builtin(core/nj_jit
     "fn(incoming, fr->locals, budget)" "fn(incoming, fr->locals, budget, vm)")
 
 adapt_builtin(core/nj_jit_arm64
-    "static void a64_emit(a64_writer"
+    "    unsigned local;" "    unsigned local;
+    unsigned callee_insns;
+    int index_mask;"
+    "static int a64_decode(nj_vm"
     [=[#include "android_jit.h"
 
-static void a64_emit(a64_writer]=]
+static int a64_decode(nj_vm]=]
+    "    b->local = 0u;" "    b->local = 0u;
+    b->callee_insns = 0u;
+    b->index_mask = -1;"
+    "    case 0x00: return 1;"
+    [=[    case 0xb8:
+        return left >= 3 && android_inline(vm, m, ((unsigned)code[1] << 8) | code[2], b);
+    case 0x00: return 1;]=]
+
+    # The execution budget counts the call and the callee, including on
+    # fault exits and back edges. The scan arrays still index caller PCs.
+    "    unsigned n = 0u;" "    unsigned n = 0u, cost = 0u;"
+    "        s->ins[n] = b;" "        if (cost + 1 + b.callee_insns > NJ_JIT_MAX_BLOCK_INSNS) break;
+        s->ins[n] = b;"
+    "s->fault_completed[nfaults] = (nj_u1)n;" "s->fault_completed[nfaults] = (nj_u1)cost;"
+    "        if (a64_is_fp(&b))" "        cost += 1 + b.callee_insns;
+        if (a64_is_fp(&b))"
+    "s->block.insns = n;" "s->block.insns = cost;"
+    "a64_li32(w, A64_T4, (nj_u4)s->n);" "a64_li32(w, A64_T4, s->block.insns);"
+    "        ++pending;" "        pending += 1 + s->ins[i].callee_insns;"
+
+    "static void a64_emit(a64_writer *w, const a64_bytecode *b, int delta,"
+    "static void a64_emit(a64_writer *w, const a64_bytecode *b, const a64_bytecode *pair, int delta,"
+    [=[    a64_load(w, A64_T0, A64_SP_ARG, top - 16, 0);
+    a64_load(w, A64_T1, A64_SP_ARG, top - 8, 0);
+    a64_r3(w, opcode, A64_T0, A64_T0, A64_T1);]=]
+    [=[    if (pair) {
+        a64_load(w, A64_T0, A64_LOCALS_ARG, pair[0].local * A64_SLOT_BYTES, 0);
+        if (pair[1].op == 0x15)
+            a64_load(w, A64_T1, A64_LOCALS_ARG, pair[1].local * A64_SLOT_BYTES, 0);
+        else
+            a64_li32(w, A64_T1, (nj_u4)pair[1].immediate);
+    } else {
+        a64_load(w, A64_T0, A64_SP_ARG, top - 16, 0);
+        a64_load(w, A64_T1, A64_SP_ARG, top - 8, 0);
+    }
+    a64_r3(w, opcode, A64_T0, A64_T0, A64_T1);]=]
+    "            a64_emit(w, &s->ins[i], s->delta[i], fault);"
+    [=[            const a64_bytecode *pair = NULL;
+            if (i + 2 < s->n && !s->label[i + 1] && !s->label[i + 2] &&
+                android_pair(&s->ins[i])) {
+                pair = &s->ins[i];
+                i += 2;
+                pending += 2 + s->ins[i].callee_insns;
+            }
+            a64_emit(w, &s->ins[i], pair, s->delta[i], fault);]=]
     "/* bti c */" "/* bti c */
     a64_u32(w, 0xaa0303e0u | A64_VM); /* mov x6, x3 */"
 
@@ -479,11 +528,28 @@ static void a64_emit(a64_writer]=]
         unsigned kind = android_array_kind(op);
         unsigned shift = android_array_shift(kind);
         a64_load(w, A64_T1, A64_SP_ARG, top -]=]
+    [=[case 0x2e: { /* iaload: index, array -> value */
+        a64_load(w, A64_T0, A64_SP_ARG, top - 16, 1);]=]
+    [=[case 0x2e: { /* iaload: index, array -> value */
+        if (b->field) {
+            a64_load(w, A64_T0, A64_VM, offsetof(nj_vm, statics), 1);
+            a64_load(w, A64_T0, A64_T0, b->field->offset * A64_SLOT_BYTES, 1);
+        } else a64_load(w, A64_T0, A64_SP_ARG, top - 16, 1);]=]
+    "/* index, zero-extended */"
+    [=[/* index, zero-extended */
+        if (b->immediate) {
+            a64_li32(w, A64_T2, (nj_u4)b->immediate);
+            a64_r3(w, 0x0b000000u, A64_T1, A64_T1, A64_T2);
+        }
+        if (b->index_mask != -1) {
+            a64_li32(w, A64_T2, (nj_u4)b->index_mask);
+            a64_r3(w, 0x0a000000u, A64_T1, A64_T1, A64_T2);
+        }]=]
     "a64_guard_eq(w, A64_T2, NJ_ARRAY_T_INT, fault);" "android_array_type(w, kind, fault);"
     "a64_add_shifted(w, A64_T2, A64_T2, A64_T1, 2);" "a64_add_shifted(w, A64_T2, A64_T2, A64_T1, shift);"
     [=[a64_load(w, A64_T0, A64_T2, 0, 0);
         a64_store(w, A64_T0, A64_SP_ARG, top - 16, 0);]=]
     [=[a64_mem_sized(w, A64_T0, A64_T2, 0, shift, 1, kind == NJ_ARRAY_T_BYTE || kind == NJ_ARRAY_T_SHORT);
         if (kind == NJ_ARRAY_T_BYTE) android_byte_result(w);
-        a64_store(w, A64_T0, A64_SP_ARG, top - 16, kind == NJ_ARRAY_T_REF);]=]
+        a64_store(w, A64_T0, A64_SP_ARG, top - (b->field ? 8 : 16), kind == NJ_ARRAY_T_REF);]=]
     "a64_store(w, A64_T1, A64_T2, 0, 0);" "a64_mem_sized(w, A64_T1, A64_T2, 0, shift, 0, 0);")
