@@ -1,5 +1,33 @@
 #pragma once
 
+#include <time.h>
+
+// Budget compiler work per VM tick, separately from the guest quantum.
+// Keep the last compilation intact even if it crosses the CPU time limit.
+void android_jit_begin_frame(nj_vm *vm) {
+    if (vm->jit) {
+        vm->jit->compile_ns = 0;
+        vm->jit->compiled_this_frame = 0;
+    }
+}
+
+static inline int android_compile_full(const struct nj_jit *jit) {
+    return jit->compiled_this_frame >= 16 || jit->compile_ns >= 500000u;
+}
+
+static inline nj_u4 android_compile_clock(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (nj_u4)ts.tv_sec * 1000000000u + (nj_u4)ts.tv_nsec;
+}
+
+// Failed requests consume CPU time too. Count published blocks and
+// promotion attempts against the separate limit on code-cache work.
+static inline void android_charge_compile(struct nj_jit *jit, nj_u4 started, int block) {
+    jit->compile_ns += android_compile_clock() - started;
+    jit->compiled_this_frame += block;
+}
+
 // Compiled sites use their slot directly. On admission or map recovery,
 // an odd stride visits distinct sets in the power-of-two cache.
 static nj_jit_entry *jit_entry_find(struct nj_jit *jit, const nj_method *m,
@@ -92,7 +120,8 @@ static nj_u4 android_finish(uintptr_t result, nj_value *locals, nj_u4 budget, An
             from->hot_exit = which;
             from->streak = 0;
         }
-        if (!chain->promote && ++from->streak == 64) chain->promote = from;
+        if (!chain->promote && !android_compile_full(jit) && ++from->streak == 64)
+            chain->promote = from;
     }
     chain->done += n;
     chain->blocks++;

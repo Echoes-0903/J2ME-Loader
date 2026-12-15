@@ -10,6 +10,8 @@
 #include "nj_midp.h"
 #include "runtime.h"
 
+void android_jit_begin_frame(nj_vm *vm);
+
 // The port gives each block its own mapping. Linux rounds lengths to the device page size.
 static void *code_alloc(void *ud, nj_size size) {
     Runtime *runtime = ud;
@@ -248,6 +250,7 @@ Java_javax_microedition_shell_PrivateMidlet_frame(JNIEnv *env, jclass cls, jlong
     // and scheduling, but still return before the host lifecycle timeout (5 s).
     nj_vm_set_halt_after_ms(vm, 4000);
     set_touch(vm, touch);
+    android_jit_begin_frame(vm);
     nj_status status = nj_midp_frame(vm);
     // A rejected block already fell back to interpretation. Tear down only after dispatch returns.
     if (runtime->jit_failed) {

@@ -753,6 +753,17 @@ static int android_probe_candidate(nj_vm *vm, const nj_frame *fr, nj_u4 pc,
     const nj_method *m;
     nj_u2 *cell, v, *map;
     ticket->entry = NULL;]=]
+    # Leave hot sites retryable when this frame has spent its budget.
+    # Cached code and allocation backoff take their usual paths.
+    "    return 0xffffffffu;"
+    "    return android_compile_full(jit) ? jit->code_methods[jit_method_bucket(m)] : 0xffffffffu;"
+    "    if ((v & JIT_CELL_STATE_MASK) == JIT_CELL_READY) {"
+    "    if (android_compile_full(jit)) return 0;
+    if ((v & JIT_CELL_STATE_MASK) == JIT_CELL_READY) {"
+    "        e = jit_compile(jit, ticket->cell, fr->m, *pc);"
+    "        nj_u4 started = android_compile_clock();
+        e = jit_compile(jit, ticket->cell, fr->m, *pc);
+        android_charge_compile(jit, started, e != NULL);"
     "    /* Probe-only mode records"
     [=[    return android_probe_hot(vm, m, pc, budget, cell, ticket);
 }
@@ -765,7 +776,7 @@ static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budg
     "    nj_u4 pc;" "    nj_u4 pc, last_use, receivers, arrays;
     nj_u1 hot_exit, streak;
     struct nj_jit_entry *links[NJ_JIT_MAX_EXITS];"
-    "    nj_u1 code_next[JIT_CODE_SETS];" "    nj_u4 clock;"
+    "    nj_u1 code_next[JIT_CODE_SETS];" "    nj_u4 clock, compile_ns, compiled_this_frame;"
     "        const nj_jit_entry *e = &jit->entries[i];"
     [=[        nj_jit_entry *e = &jit->entries[i];
         if (e->method == remove->method) {
@@ -824,7 +835,11 @@ static int android_probe_hot(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u4 budg
     "        return completed;" "        return chain.done + completed;"
     "        *sp = incoming + e->block.exits[which].sp_delta;"
     [=[        *sp = incoming + e->block.exits[which].sp_delta;
-        if (chain.promote) android_promote(jit, chain.promote);]=]
+        if (chain.promote) {
+            nj_u4 started = android_compile_clock();
+            android_promote(jit, chain.promote);
+            android_charge_compile(jit, started, 1);
+        }]=]
     "jit_guard(jit, &e->block," "jit_guard(jit, e,")
 
 # Allow Clang to inline frame pushes and JIT probes into the interpreter without combining
