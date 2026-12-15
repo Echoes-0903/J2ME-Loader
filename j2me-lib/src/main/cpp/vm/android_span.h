@@ -83,8 +83,7 @@ nj_u4 android_repeat_pixels(const m3g_span *restrict p, int fast_blend) {
         nj_u1 *dst = p->drow + (nj_size)i * 4;
         if (a && b) {
             nj_u4 c0 = android_read_texel(tex + (nj_size)offsets[0] * 4);
-            nj_u4 c1 = offsets[0] == offsets[1] ? c0 :
-                       android_read_texel(tex + (nj_size)offsets[1] * 4);
+            nj_u4 c1 = android_read_texel(tex + (nj_size)offsets[1] * 4);
             if (awrite && (blend == 68 || (c0 & c1) >= 0xff000000u)) {
                 memcpy(dst, &c0, 4);
                 memcpy(dst + 4, &c1, 4);
