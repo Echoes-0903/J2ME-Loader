@@ -132,7 +132,13 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 					mainHandler.post(() -> callbacks.onError(error));
 				}
 			}
-			if (output != null) output.onFrame(bitmap);
+			if (output != null) {
+				Displayable target = current;
+				if (target instanceof PrivateMidlet.VmCanvas) {
+					((PrivateMidlet.VmCanvas) target).framePublished();
+				}
+				output.onFrame(bitmap);
+			}
 		}
 		@Override public void onVideoSizeChanged(int width, int height) {
 			ExternalVideoOutput output = videoOutput;

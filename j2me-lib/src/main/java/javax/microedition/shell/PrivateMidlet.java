@@ -110,6 +110,12 @@ final class PrivateMidlet extends MIDlet {
 			return PrivateMidlet.this;
 		}
 
+		// showExternal repaints before the lifecycle gate opens. Keep the saved pixels
+		// until the session actually forwards a frame to the host.
+		void framePublished() {
+			restoredFrame = false;
+		}
+
 		private final int[] pixels = new int[getWidth() * getHeight()];
 
 		VmCanvas() {
@@ -122,7 +128,6 @@ final class PrivateMidlet extends MIDlet {
 				if (!running) return;
 				// Publish the saved frame before the scheduler can advance a timer or game loop.
 				int result = restoredFrame ? 1 : frame(handle, pixels, hasPointerEvents());
-				restoredFrame = false;
 				if (result <= 0) {
 					destroyApp(true);
 					if (result == 0) main.post(PrivateMidlet.this::notifyDestroyed);

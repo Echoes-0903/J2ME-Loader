@@ -19,15 +19,13 @@
 package javax.microedition.lcdui.list;
 
 import android.content.Context;
+import android.content.res.TypedArray;
 import android.graphics.Color;
 import android.os.Build;
-import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckedTextView;
 import android.widget.ListAdapter;
-
-import androidx.core.content.ContextCompat;
 
 import java.util.ArrayList;
 
@@ -48,10 +46,11 @@ public class CompoundListAdapter extends CompoundAdapter implements ListAdapter 
 			case Choice.IMPLICIT:
 				viewResourceID = android.R.layout.simple_list_item_1;
 				if (highlightColor == 0) {
-					TypedValue typedValue = new TypedValue();
 					Context context = ContextHolder.getActivity();
-					context.getTheme().resolveAttribute(androidx.appcompat.R.attr.colorControlHighlight, typedValue, true);
-					highlightColor = ContextCompat.getColor(context, typedValue.resourceId);
+					// A plugin host may use a platform theme without AppCompat attributes.
+					TypedArray colors = context.obtainStyledAttributes(new int[]{android.R.attr.colorControlHighlight});
+					highlightColor = colors.getColor(0, Color.TRANSPARENT);
+					colors.recycle();
 				}
 				break;
 			case Choice.EXCLUSIVE:
