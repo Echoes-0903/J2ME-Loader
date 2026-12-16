@@ -41,6 +41,8 @@ typedef struct {
     jobject jar;
     JavaVM *host;
     jobject audio;
+    jobject bluetooth;
+    int bt_pending;
     nj_u4 frozen_at;
     nj_u4 offset;
     jlong screen_id;

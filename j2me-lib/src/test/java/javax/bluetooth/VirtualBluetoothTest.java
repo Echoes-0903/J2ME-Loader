@@ -59,6 +59,71 @@ public class VirtualBluetoothTest {
         synchronized (peers) { return ((Set<?>) field(peers.get(address), "sockets")).size(); }
     }
 
+    private static int complete(Callable<Integer> operation) throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        for (;;) {
+            int value = operation.call();
+            if (value != -2) return value;
+            if (System.nanoTime() >= end) throw new AssertionError("Bluetooth operation stalled");
+            Thread.sleep(5);
+        }
+    }
+
+    @Test public void vmUsesRoomPacketsAndCanCancelAnAccept() throws Exception {
+        try (Room r = new Room(); VmBluetooth vm = new VmBluetooth(r.host)) {
+            String url = "btl2cap://localhost:" + UUID_TEXT + ";ReceiveMTU=48;TransmitMTU=48";
+            int first = complete(() -> vm.open(1, 0, url));
+            assertEquals(-2, vm.open(2, first, null));
+            vm.release(first);
+            await(() -> r.guest.services(new RemoteDevice(r.host.address(), "Host"), new UUID[0]).isEmpty());
+            int server = complete(() -> vm.open(2, 0, url));
+            ServiceRecord record = r.guest.services(new RemoteDevice(r.host.address(), "Host"),
+                    new UUID[]{new UUID(0x100), new UUID(UUID_TEXT, false)}).get(0);
+            assertEquals(-2, vm.open(3, server, null));
+            L2CAPConnection client = (L2CAPConnection) r.guest.open(record.getConnectionURL(0, false));
+            try {
+                int peer = complete(() -> vm.open(3, server, null));
+                vm.release(server);
+                assertEquals(48, vm.mtu(peer, true));
+                assertEquals(48, vm.mtu(peer, false));
+                assertEquals(0, vm.available(peer));
+                byte[] data = new byte[2];
+                assertEquals(-2, vm.read(4, peer, data));
+                client.send(new byte[]{1, 2, 3});
+                client.send(new byte[0]);
+                await(() -> vm.available(peer) == 1);
+                assertEquals(2, vm.read(4, peer, data));
+                assertArrayEquals(new byte[]{1, 2}, data);
+                assertEquals(0, complete(() -> vm.read(4, peer, data)));
+                assertEquals(2, complete(() -> vm.write(5, peer, data)));
+                byte[] response = new byte[2];
+                assertEquals(2, client.receive(response));
+                assertArrayEquals(data, response);
+                vm.release(peer);
+            } finally { client.close(); }
+        }
+    }
+
+    @Test public void vmStreamReadDoesNotBlockOtherGuestThreads() throws Exception {
+        try (Room r = new Room(); VmBluetooth vm = new VmBluetooth(r.guest)) {
+            VirtualNotifier.Streams server = (VirtualNotifier.Streams) r.host.open("btspp://localhost:" + UUID_TEXT);
+            Future<StreamConnection> accepted = r.worker.submit(server::acceptAndOpen);
+            String url = server.record.getConnectionURL(0, false);
+            int id = complete(() -> vm.open(10, 0, url));
+            StreamConnection peer = accepted.get(3, TimeUnit.SECONDS);
+            byte[] data = new byte[1];
+            assertEquals(-2, vm.read(11, id, data));
+            assertEquals(1, complete(() -> vm.write(12, id, new byte[]{42})));
+            assertEquals(42, peer.openInputStream().read());
+            peer.openOutputStream().write(83);
+            assertEquals(1, complete(() -> vm.read(11, id, data)));
+            assertEquals(83, data[0]);
+            vm.release(id);
+            peer.close();
+            server.close();
+        }
+    }
+
     @Test public void encryptedListenersAreRejectedBeforeRegistration() throws Exception {
         try (Room r = new Room()) {
             for (String protocol : new String[]{"btspp", "btl2cap"}) {

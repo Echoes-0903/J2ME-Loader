@@ -1321,7 +1321,30 @@ adapt_builtin(midp/nj_lib_util
     return rt->vector_count;
 }]=])
 
+include(bluetooth.cmake)
+
 adapt_builtin(core/nj_interp
+    # Bluetooth I/O can span frames. Only the invoking guest sleeps; the next
+    # attempt polls its existing future with the original operands and PC.
+    "        st = nj_invoke_native(vm, th, target, argbase, total, ret);"
+    [=[        st = nj_invoke_native(vm, th, target, argbase, total, ret);
+        Runtime *rt = vm->port->ud;
+        if (rt->bt_pending) {
+            rt->bt_pending = 0;
+            nj_thread_sleep(vm, th, 1);
+            return NJ_ERR_YIELD;
+        }]=]
+    [=[            if (st == NJ_ERR_TIMEOUT) {
+                /*
+                 * A blocking native resumes]=]
+    [=[            if (st == NJ_ERR_YIELD) {
+                pc = op_pc;
+                SAVE();
+                return NJ_ERR_YIELD;
+            }
+            if (st == NJ_ERR_TIMEOUT) {
+                /*
+                 * A blocking native resumes]=]
     # Remember only a subtype the VM has successfully checked.
     [=[                    THROW("java/lang/ClassCastException", cn);
                 }]=]

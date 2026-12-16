@@ -74,7 +74,8 @@ final class PrivateMidlet extends MIDlet {
 				FileChannel channel = input.getChannel();
 				ByteBuffer bytes = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
 				handle = open(bytes, mainClass, canvas.getWidth(), canvas.getHeight(), canvas.hasPointerEvents(), jit, session.m3gGpu,
-						J2meInstaller.fileSystemRoot().getAbsolutePath());
+						J2meInstaller.fileSystemRoot().getAbsolutePath(),
+						session.bluetooth == null ? null : new javax.bluetooth.VmBluetooth(session.bluetooth));
 				if (handle != 0) {
 					states = new VmStateFile(bytes, canvas.getWidth(), canvas.getHeight(), payloadLimit(handle));
 				}
@@ -273,7 +274,7 @@ final class PrivateMidlet extends MIDlet {
 	private static native int payloadLimit(long handle);
 	private static native byte[] snapshot(long handle);
 	private static native long restore(long handle, byte[] payload, ByteBuffer pixels, boolean running, boolean touch);
-	private static native long open(ByteBuffer jar, String name, int width, int height, boolean touch, boolean jit, boolean gpu, String fsDir);
+	private static native long open(ByteBuffer jar, String name, int width, int height, boolean touch, boolean jit, boolean gpu, String fsDir, javax.bluetooth.VmBluetooth bluetooth);
 	private static native boolean lifecycle(long handle, boolean pause);
 	private static native void close(long handle);
 	private static native long acquireFrame(long handle);

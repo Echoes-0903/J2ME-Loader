@@ -155,7 +155,7 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 	};
 
 	private volatile State state = State.IDLE;
-	private javax.bluetooth.VirtualBluetooth bluetooth;
+	javax.bluetooth.VirtualBluetooth bluetooth;
 	private File midiSoundBank;
 
 	synchronized void setMidiSoundBank(File bank) {
@@ -311,7 +311,7 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 	}
 
 	public boolean supportsSaveStates() {
-		return (state == State.RUNNING || state == State.PAUSED) && current instanceof PrivateMidlet.VmCanvas;
+		return (state == State.RUNNING || state == State.PAUSED) && bluetooth == null && current instanceof PrivateMidlet.VmCanvas;
 	}
 
 	public boolean saveState(File destination) {

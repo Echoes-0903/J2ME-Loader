@@ -12,6 +12,7 @@
 #include "android_m3g.h"
 
 void android_jit_begin_frame(nj_vm *vm);
+void android_bt_init(Runtime *rt);
 
 // The port gives each block its own mapping. Linux rounds lengths to the device page size.
 static void *code_alloc(void *ud, nj_size size) {
@@ -96,6 +97,11 @@ static void dispose(JNIEnv *env, Runtime *runtime) {
     if (runtime->app) nj_app_close(runtime->vm, runtime->app);
     if (runtime->vm) nj_vm_destroy(runtime->vm);
     m3g_destroy(runtime);
+    if (runtime->bluetooth) {
+        jclass cls = (*env)->GetObjectClass(env, runtime->bluetooth);
+        (*env)->CallVoidMethod(env, runtime->bluetooth, (*env)->GetMethodID(env, cls, "close", "()V"));
+        (*env)->DeleteGlobalRef(env, runtime->bluetooth);
+    }
     if (runtime->audio) {
         jclass cls = (*env)->GetObjectClass(env, runtime->audio);
         (*env)->CallVoidMethod(env, runtime->audio, (*env)->GetMethodID(env, cls, "close", "()V"));
@@ -177,7 +183,7 @@ static int link_m3g(nj_vm *vm) {
 JNIEXPORT jlong JNICALL
 Java_javax_microedition_shell_PrivateMidlet_open(JNIEnv *env, jclass cls, jobject jar,
                                                 jstring name, jint width, jint height, jboolean touch,
-                                                jboolean jit, jboolean gpu, jstring fs_dir) {
+                                                jboolean jit, jboolean gpu, jstring fs_dir, jobject bluetooth) {
     const char *path = (*env)->GetStringUTFChars(env, fs_dir, NULL);
     if (!path) return 0;
     Runtime *runtime = create(env, jar, width, height, touch, jit, path);
@@ -185,6 +191,11 @@ Java_javax_microedition_shell_PrivateMidlet_open(JNIEnv *env, jclass cls, jobjec
     if (!runtime) return 0;
     nj_vm *vm = runtime->vm;
     runtime->gpu_disabled = !gpu;
+    if (bluetooth) {
+        runtime->bluetooth = (*env)->NewGlobalRef(env, bluetooth);
+        if (!runtime->bluetooth) goto fail;
+        android_bt_init(runtime);
+    }
     if (!link_m3g(vm)) goto fail;
     const char *class_name = (*env)->GetStringUTFChars(env, name, NULL);
     if (!class_name) goto fail;
