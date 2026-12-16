@@ -1,3 +1,21 @@
+#include "runtime.h"
+
+// Public AffineTrans entries can change between calls. Cache only the
+// resolved fields for this receiver class, including any inherited entries.
+static nj_field **android_affine_fields(nj_vm *vm, nj_ref o) {
+    Runtime *rt = vm->port->ud;
+    if (!o || !o->cls) return NULL;
+    if (rt->affine_class != o->cls) {
+        rt->affine_class = NULL;
+        for (int i = 0; i < M3_NXF; ++i) {
+            rt->affine_fields[i] = m3_field(vm, o, xf_name[i], "I");
+            if (!rt->affine_fields[i]) return NULL;
+        }
+        rt->affine_class = o->cls;
+    }
+    return rt->affine_fields;
+}
+
 // Included by nj_lib_mascot.c. Keep the Java declarations and native bindings in sync.
 #define M3_DECLARE(cls, name, desc, fn) M(name, desc, 0),
 #define M3_BIND(cls, name, desc, fn) {cls, name, desc, fn},

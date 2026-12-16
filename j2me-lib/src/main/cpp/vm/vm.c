@@ -153,6 +153,7 @@ static Runtime *create(JNIEnv *env, jobject jar, int width, int height, int touc
     runtime->app = nj_app_open(vm, (*env)->GetDirectBufferAddress(env, jar),
                               (nj_u4)(*env)->GetDirectBufferCapacity(env, jar));
     if (!runtime->app) goto fail;
+    runtime->abs_float = nj_native_find(vm, "java/lang/Math", "abs", "(F)F");
     runtime->byte_read = nj_native_find(vm, "java/io/ByteArrayInputStream", "read", "()I");
     runtime->byte_write = nj_native_find(vm, "java/io/ByteArrayOutputStream", "write", "(I)V");
     runtime->vector_size = nj_native_find(vm, "java/util/Vector", "size", "()I");
@@ -444,6 +445,7 @@ Java_javax_microedition_shell_PrivateMidlet_restore(JNIEnv *env, jclass cls, jlo
                   ? malloc(raw) : NULL;
     // Loading replaces class metadata, including any fields used during bootstrap.
     next->vector_data = next->vector_count = NULL;
+    next->affine_class = NULL;
     int ok = blob && LZ4_decompress_safe(packed + frame, (char *)blob, size - frame, raw) == (int)raw
              && nj_vm_load_mem(vm, blob, raw) == NJ_OK;
     free(blob);

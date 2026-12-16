@@ -215,7 +215,12 @@ extern "C" unsigned oak_emit(const OakOp *ops, unsigned count, unsigned loop_cos
                 case 0xb4: code.LDR(d, XReg(a.index()), op.imm); break;
                 case 0x2e: code.LDR(d, X3); break;
                 case 0x86: code.SCVTF(d, a); break;
-                case 0x76: code.FNEG(d, values.readFloat(code, op.lhs, S16, a)); break;
+                case 0x76: {
+                    auto src = values.readFloat(code, op.lhs, S16, a);
+                    if (op.imm) code.FABS(d, src);
+                    else code.FNEG(d, src);
+                    break;
+                }
                 case 0x62: case 0x66: case 0x6a: case 0x6e: {
                     SReg x = values.readFloat(code, op.lhs, S16, a);
                     SReg y = values.readFloat(code, op.rhs, S17, b);

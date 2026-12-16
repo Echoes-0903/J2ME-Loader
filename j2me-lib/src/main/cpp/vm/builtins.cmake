@@ -714,6 +714,17 @@ adapt_builtin(midp/nj_mascot_raster
 file(READ "${nano}/src/midp/nj_mascot_scene.inc" mascot_scene)
 file(READ "${nano}/src/midp/nj_mascot_commands.inc" mascot_commands)
 adapt_builtin(midp/nj_lib_mascot
+    "    for (i = 0; i < M3_NXF; i++) {
+        m[i] = m3_get(vm, o, xf_name[i]);"
+    [=[    nj_field **fields = android_affine_fields(vm, o);
+    for (i = 0; i < M3_NXF; i++) {
+        m[i] = fields ? nj_field_read_int_fast(vm, o, fields[i]) : m3_get(vm, o, xf_name[i]);]=]
+    "    for (i = 0; i < M3_NXF; i++) {
+        m3_set(vm, o, xf_name[i], m[i]);"
+    [=[    nj_field **fields = android_affine_fields(vm, o);
+    for (i = 0; i < M3_NXF; i++) {
+        if (fields) nj_field_write_int_fast(vm, o, fields[i], m[i]);
+        else m3_set(vm, o, xf_name[i], m[i]);]=]
     "static const nj_builtin_method xf_methods[] = {"
     [=[#include "android_mascot.h"
 static const nj_builtin_method xf_methods[] = {
@@ -979,6 +990,15 @@ adapt_builtin(midp/nj_lib_util
 }]=])
 
 adapt_builtin(core/nj_interp
+    # Remember only a subtype the VM has successfully checked.
+    [=[                    THROW("java/lang/ClassCastException", cn);
+                }]=]
+    [=[                    THROW("java/lang/ClassCastException", cn);
+                }
+                if (o->cls != c) {
+                    Runtime *rt = vm->port->ud;
+                    rt->casts[c->id & 63u] = (struct CastHit){c, o->cls};
+                }]=]
     # Only known non-allocating byte stream operations can skip a native frame.
     "    memset(ret, 0, 2u * sizeof(nj_value));"
     [=[    memset(ret, 0, 2u * sizeof(nj_value));
@@ -1331,7 +1351,9 @@ static int a64_decode(nj_vm]=]
     b->receiver_id = b->alt_receiver_id = -1;
     b->vector_data_offset = 0;"
     "    case 0x00: return 1;"
-    [=[    case 0xb6: case 0xb7:
+    [=[    case 0xc0:
+        return vm && left >= 3 && android_checkcast(vm, m, ((unsigned)code[1] << 8) | code[2], b);
+    case 0xb6: case 0xb7:
         return left >= 3 && android_instance(vm, m, ((unsigned)code[1] << 8) | code[2], b);
     case 0xb8:
         return left >= 3 && android_inline(vm, m, ((unsigned)code[1] << 8) | code[2], b);
@@ -1339,7 +1361,15 @@ static int a64_decode(nj_vm]=]
 
     [=[a64_guard_null(w, A64_T0, fault);
         a64_mem_sized(w, A64_T1, A64_T0, (int)f->offset,]=]
-    [=[android_guard_receiver(w, b, fault);
+    [=[if (pair && pair->op == 0xc0) {
+            android_cast_guard(w, pair, fault);
+        } else {
+            if (pair) {
+                a64_guard_null(w, A64_T0, fault);
+                a64_load(w, A64_T0, A64_T0, pair->field->offset, 1);
+            }
+            android_guard_receiver(w, b, fault);
+        }
         a64_mem_sized(w, A64_T1, A64_T0, (int)f->offset,]=]
     [=[a64_guard_null(w, A64_T0, fault);
         if (size == 3) {]=]
@@ -1468,6 +1498,9 @@ int nj_arm64_compile(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u1 *buf,]=]
                 pair = &s->ins[i];
                 i += 2;
                 pending += 2 + s->ins[i].callee_insns;
+            } else if (i + 1 < s->n && !s->label[i + 1] && android_field_pair(&s->ins[i])) {
+                pair = &s->ins[i++];
+                ++pending;
             }
             const a64_bytecode *store = NULL;
             if (i + 1 < s->n && !s->label[i + 1] && s->ins[i + 1].op == 0x36 &&
@@ -1489,6 +1522,10 @@ int nj_arm64_compile(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u1 *buf,]=]
 }]=] ""
     "        if (a64_terminates(&b)) break;" ""
 
+    # Math.abs(float) clears the sign bit, including for -0 and NaN.
+    "a64_r3(w, is_double ? 0xca000000u : 0x4a000000u,"
+    "a64_r3(w, is_double ? 0xca000000u : b->immediate ? 0x0a200000u : 0x4a000000u,"
+    "Toggle only the sign:" "Change only the sign:"
     # Single-slot conversions. Use the same saved FPCR as for arithmetic.
     [=[    case 0x76:
         b->need = 1;]=]
@@ -1519,7 +1556,11 @@ int nj_arm64_compile(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u1 *buf,]=]
     }
     case 0xb4: /* getfield */]=]
     "case 0xb4: { /* getfield:"
-    "case 0xb2: case 0xb3: android_static(w, b, top); return;
+    "case 0xc0:
+        a64_load(w, A64_T0, A64_SP_ARG, top - 8, 1);
+        android_cast_guard(w, b, fault);
+        return;
+    case 0xb2: case 0xb3: android_static(w, b, top); return;
     case 0xb4: { /* getfield:"
 
     # Extend both the decoder and emitter. Keep aastore's assignability check in Java dispatch.
@@ -1527,7 +1568,7 @@ int nj_arm64_compile(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u1 *buf,]=]
     "case 0x4f:" "case 0x54: case 0x55: case 0x56: case 0x4f:"
     [=[a64_guard_null(w, A64_T0, fault);
         a64_load(w, A64_T1, A64_SP_ARG, top -]=]
-    [=[android_array_guard(w, fault);
+    [=[android_heap_guard(w, fault);
         unsigned kind = android_array_kind(op);
         unsigned shift = android_array_shift(kind);
         a64_load(w, A64_T1, A64_SP_ARG, top -]=]

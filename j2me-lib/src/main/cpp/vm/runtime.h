@@ -30,8 +30,11 @@ typedef struct {
     int guest_paused;
     _Atomic int jit_failed;
     VirtualTarget virtual_targets[64];
-    nj_native_fn vector_size, vector_at, byte_read, byte_write;
+    struct CastHit { nj_class *target, *receiver; } casts[64];
+    nj_native_fn vector_size, vector_at, byte_read, byte_write, abs_float;
     nj_field *vector_count, *vector_data;
+    nj_class *affine_class;
+    nj_field *affine_fields[12];
     nj_class *reference_class;
     int marked_reference;
 } Runtime;

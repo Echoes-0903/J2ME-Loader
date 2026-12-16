@@ -164,6 +164,35 @@ static void android_guard_receiver(a64_writer *w, const a64_bytecode *b, unsigne
     a64_guard_eq(w, A64_T1, b->receiver_id, fault);
 }
 
+// No class loading at compile time. Guard only the requested type and a
+// previously verified subtype. Null and unknown receivers exit at checkcast.
+static int android_checkcast(nj_vm *vm, const nj_method *m, unsigned index, a64_bytecode *b) {
+    const char *name = nj_cp_class_name(m->owner, index);
+    if (!name || name[0] == '[') return 0;
+    nj_class *c = nj_class_find(vm, name);
+    if (!c || (c->state != NJ_CLASS_LINKED && c->state != NJ_CLASS_READY) || c->id > 4095) return 0;
+    const struct CastHit *hit = &((Runtime *)vm->port->ud)->casts[c->id & 63u];
+    int subtype = hit->target == c && hit->receiver->id <= 4095 ? hit->receiver->id : -1;
+    if (c->flags & (NJ_ACC_INTERFACE | NJ_ACC_ABSTRACT)) {
+        if (subtype < 0) return 0;
+        b->receiver_id = subtype;
+    } else {
+        b->receiver_id = c->id;
+        b->alt_receiver_id = subtype;
+    }
+    b->length = 3;
+    b->need = 1;
+    b->guarding = 1;
+    return 1;
+}
+
+// Both reads leave the receiver slot at the same depth. The pair makes
+// no stack writes before the last guard, so either failure retries the first PC.
+static int android_field_pair(const a64_bytecode *p) {
+    if (p[1].op != 0xb4 || p[1].length != 3 || p[1].receiver_id >= 0 || p[1].callee_insns) return 0;
+    return p->op == 0xc0 || (p->op == 0xb4 && p->field->ptype == NJ_PT_OBJECT && !p->callee_insns);
+}
+
 static int android_int_binary(unsigned op) {
     switch (op) {
     case 0x60: case 0x64: case 0x68: // add, sub, mul
@@ -204,8 +233,17 @@ static int android_inline(nj_vm *vm, const nj_method *caller, unsigned index, a6
     const nj_cpentry *entry = nj_jit_cp_peek(vm, caller->owner, index);
     if (!entry || entry->kind != NJ_LINK_METHOD_STATIC) return 0;
     const nj_method *m = entry->target;
-    if (!m || !m->code || m->owner->state != NJ_CLASS_READY || m->handler_count ||
-        !(m->flags & NJ_ACC_STATIC) || (m->flags & (NJ_ACC_NATIVE | NJ_ACC_SYNCHRONIZED))) return 0;
+    if (!m || m->owner->state != NJ_CLASS_READY || m->handler_count ||
+        !(m->flags & NJ_ACC_STATIC) || (m->flags & NJ_ACC_SYNCHRONIZED)) return 0;
+    if (!m->code || (m->flags & NJ_ACC_NATIVE)) {
+        if (!m->native || m->native != ((Runtime *)vm->port->ud)->abs_float) return 0;
+        // Share the float sign operation. Clear the sign for abs, toggle it for fneg.
+        b->op = 0x76;
+        b->immediate = 1;
+        b->need = 1;
+        b->length = 3;
+        return 1;
+    }
 
     const nj_u1 *c = m->code;
     if (m->code_len == 4 && !strcmp(m->desc, "(II)I") &&
@@ -278,9 +316,9 @@ static void android_static(a64_writer *w, const a64_bytecode *b, int top) {
     }
 }
 
-// Mirror nj_heap_owns_object_fast before the existing array kind and index checks.
+// Common heap checks for array access and checkcast. Each caller verifies the object kind.
 // A failed guard leaves the original operand stack intact for the interpreter.
-static void android_array_guard(a64_writer *w, unsigned fault) {
+static void android_heap_guard(a64_writer *w, unsigned fault) {
     a64_load(w, A64_T1, A64_VM, offsetof(nj_vm, heap.base), 1);
     a64_load(w, A64_T2, A64_VM, offsetof(nj_vm, heap.bump), 0);
     a64_r3(w, 0xcb000000u, A64_T1, A64_T0, A64_T1); // sub x10, x9, x10
@@ -298,6 +336,14 @@ static void android_array_guard(a64_writer *w, unsigned fault) {
     a64_load(w, A64_T1, A64_T0, offsetof(nj_object, size), 0);
     a64_cmp_imm(w, A64_T1, sizeof(nj_object));
     a64_bcond(w, 3u, fault);
+}
+
+static void android_cast_guard(a64_writer *w, const a64_bytecode *b, unsigned fault) {
+    android_heap_guard(w, fault);
+    a64_mem_sized(w, A64_T1, A64_T0, A64_OBJ_KIND, 0, 1, 0);
+    a64_cmp_imm(w, A64_T1, NJ_OBJ_THROW + 1);
+    a64_bcond(w, 2u, fault);
+    android_guard_receiver(w, b, fault);
 }
 
 static unsigned android_array_kind(unsigned op) {
