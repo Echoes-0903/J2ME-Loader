@@ -142,23 +142,32 @@ int android_covers(nj_gles2 *s, int x, int y, int right, int bottom) {
 
 // Cache the actual clipped pixels, never a pointer into the guest heap.
 // Mutable Images and the shared glyph scratch buffer can change between draws.
-static GLuint android_overlay(nj_gles2 *s, int w, int h) {
+static GLuint android_overlay(nj_gles2 *s, int w, int h, const nj_surface *panel) {
+    // Compare a tightly packed panel before converting ARGB to RGBA.
+    const void *pixels = panel ? panel->pixels : s->upload;
     size_t bytes = (size_t)w * h * 4;
-    if (bytes <= 128 * 1024) {
-        for (unsigned i = 0; i < ANDROID_OVERLAYS; ++i) {
+    if (bytes <= 128 * 1024 || panel) {
+        // Keep one full-size layer separate from the rotating sprite slots.
+        unsigned first = panel ? ANDROID_OVERLAYS : 0;
+        unsigned end = panel ? ANDROID_OVERLAYS + 1 : ANDROID_OVERLAYS;
+        for (unsigned i = first; i < end; ++i) {
             struct overlay_slot *slot = &s->overlays[i];
             if (slot->storage.width == w && slot->storage.height == h &&
-                !memcmp(slot->rgba, s->upload, bytes)) {
+                !memcmp(slot->rgba, pixels, bytes)) {
                 ++s->sprite_hits;
                 return slot->texture;
             }
         }
-        struct overlay_slot *slot = &s->overlays[s->next_overlay++ % ANDROID_OVERLAYS];
+        if (panel) {
+            if (!reserve(&s->upload, &s->upload_size, bytes)) return 0;
+            android_stage_color(s, panel, 0, 0, w, h);
+        }
+        struct overlay_slot *slot = &s->overlays[panel ? first : s->next_overlay++ % end];
         if (!slot->texture) s->gl.GenTextures(1, &slot->texture);
         if (slot->texture && reserve(&slot->rgba, &slot->capacity, bytes)) {
             texture(s, slot->texture);
             if (!texture_upload(s, &slot->storage, w, h, GL_RGBA, s->upload)) return 0;
-            memcpy(slot->rgba, s->upload, bytes);
+            memcpy(slot->rgba, pixels, bytes);
             ++s->sprite_uploads;
             return slot->texture;
         }
@@ -166,6 +175,28 @@ static GLuint android_overlay(nj_gles2 *s, int w, int h) {
     texture(s, s->source);
     ++s->sprite_uploads;
     return texture_upload(s, &s->source_storage, w, h, GL_RGBA, s->upload) ? s->source : 0;
+}
+
+static int draw_overlay(nj_gles2 *s, int x, int y, int w, int h, const nj_surface *panel) {
+    struct frame_slot dst = {.w = s->tri_session_w, .h = s->tri_session_h};
+    frame_neutral(s);
+    GLuint overlay = android_overlay(s, w, h, panel);
+    if (!overlay) return -1;
+    s->gl.BindFramebuffer(GL_FRAMEBUFFER, s->framebuffer);
+    s->gl.Viewport(0, 0, dst.w, dst.h);
+    s->gl.Enable(GL_BLEND);
+    s->gl.BlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+    s->gl.BlendFuncSeparate(panel ? GL_ONE : GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                            GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    frame_draw(s, &dst, x, y, w, h, overlay, w, h, 0, 0, w, h, 0);
+    s->gl.Disable(GL_BLEND);
+    if (!clean_errors(s)) return -1;
+    return x >= 0 && y >= 0 && x + w <= dst.w && y + h <= dst.h;
+}
+
+// LCDUI source-over on transparent black produces premultiplied pixels.
+int android_panel(nj_gles2 *s, const nj_surface *panel) {
+    return draw_overlay(s, 0, 0, panel->width, panel->height, panel) > 0;
 }
 
 // Draw the intersection directly over the M3G colour attachment. When
@@ -185,18 +216,7 @@ int android_sprite(nj_gles2 *s, const nj_gfx *g, const nj_gfx_blit *b) {
     src.height = h;
     src.rop = NJ_ROP_SET;
     if (!reserve(&s->upload, &s->upload_size, (size_t)w * h * 4) || !stage_blit(s->upload, &src)) return -1;
-    frame_neutral(s);
-    GLuint overlay = android_overlay(s, w, h);
-    if (!overlay) return -1;
-    s->gl.BindFramebuffer(GL_FRAMEBUFFER, s->framebuffer);
-    s->gl.Viewport(0, 0, dst.w, dst.h);
-    s->gl.Enable(GL_BLEND);
-    s->gl.BlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
-    s->gl.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    frame_draw(s, &dst, x, y, w, h, overlay, w, h, 0, 0, w, h, 0);
-    s->gl.Disable(GL_BLEND);
-    if (!clean_errors(s)) return -1;
-    return x >= 0 && y >= 0 && x + w <= dst.w && y + h <= dst.h;
+    return draw_overlay(s, x, y, w, h, NULL);
 }
 
 int android_fill(nj_gles2 *s, const nj_gfx *g, int x, int y, int w, int h) {

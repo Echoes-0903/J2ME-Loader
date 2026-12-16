@@ -335,16 +335,16 @@ struct nj_gles2 {
         texture_storage storage;
         nj_u1 *rgba;
         size_t capacity;
-    } overlays[ANDROID_OVERLAYS];
+    } overlays[ANDROID_OVERLAYS + 1];
     unsigned next_overlay;
     nj_u1 *border;
     size_t border_capacity;
     int border_x, border_y, border_w, border_h;]=]
     "triangles_abandon(s); free(s->upload);" [=[triangles_abandon(s);
-        for (unsigned i = 0; i < ANDROID_OVERLAYS; ++i) free(s->overlays[i].rgba);
+        for (unsigned i = 0; i <= ANDROID_OVERLAYS; ++i) free(s->overlays[i].rgba);
         free(s->border);
         free(s->upload);]=]
-    "    s->gl.DeleteTextures(1, &s->source);" [=[    for (unsigned i = 0; i < ANDROID_OVERLAYS; ++i)
+    "    s->gl.DeleteTextures(1, &s->source);" [=[    for (unsigned i = 0; i <= ANDROID_OVERLAYS; ++i)
         s->gl.DeleteTextures(1, &s->overlays[i].texture);
     s->gl.DeleteTextures(1, &s->source);]=]
     [=[#include "nj_gfx_triangles_gles2.inc"]=]
@@ -864,6 +864,11 @@ void nj_mascot_raster_triangle(nj_surface *dst,]=]
 file(READ "${nano}/src/midp/nj_mascot_scene.inc" mascot_scene)
 file(READ "${nano}/src/midp/nj_mascot_commands.inc" mascot_commands)
 adapt_builtin(midp/nj_lib_mascot
+    # m3_get and m3_set exclusively resolve descriptor I.
+    "nj_iget(vm, o, f)" "nj_field_read_int_fast(vm, o, f)"
+    "nj_iput(vm, o, f, v)" "nj_field_write_int_fast(vm, o, f, v)"
+    "nj_field_read_ref(vm, o, f)" "nj_field_read_ref_fast(vm, o, f)"
+    "nj_rput(vm, o, f, v)" "nj_field_write_ref_fast(vm, o, f, v)"
     # Reuse the VM field memo. Only a direct owner hit can bypass
     # the receiver walk, since a subclass may shadow an inherited field.
     "    (void)vm;
