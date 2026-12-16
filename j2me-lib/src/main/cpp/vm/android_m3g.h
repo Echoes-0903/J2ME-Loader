@@ -181,7 +181,7 @@ static int canvas_fill(void *ud, const nj_gfx *gfx, int x, int y, int w, int h) 
 // A dense menu costs more in separate GL overlays than in software.
 // Observe once at the transition, and resume batching after a light HUD.
 static int mascot_heavy_hud(Runtime *rt) {
-    return rt->mascot.last_flush && rt->vm->gfx_calls - rt->mascot.last_flush > 24;
+    return rt->mascot.last_flush && rt->vm->gfx_calls - rt->mascot.last_flush > 8;
 }
 
 void android_accelerate(nj_vm *vm, nj_gfx *gfx) {

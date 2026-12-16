@@ -25,34 +25,34 @@ static int mascot_program(nj_gles2 *backend, struct MascotGpu *gpu) {
     const char *vs =
         "#version 300 es\n"
         "precision highp int;uniform vec2 size;"
-        "layout(location=0)in ivec4 edge;layout(location=1)in ivec4 span;"
-        "layout(location=2)in ivec4 start;layout(location=3)in ivec4 stepX;"
-        "layout(location=4)in ivec4 stepY;"
-        "flat out ivec4 e,h,a,b,c;"
-        "void main(){e=edge;h=span;a=start;b=stepX;c=stepY;"
-        "int y=gl_VertexID<2?h.x:h.y;bool right=(gl_VertexID&1)!=0;"
+        "layout(location=0)in ivec4 edge;"
+        "layout(location=1)in ivec4 start;layout(location=2)in ivec4 stepX;"
+        "layout(location=3)in ivec4 stepY;"
+        "flat out ivec4 e,a,b,c;"
+        "void main(){e=edge;a=start;b=stepX;c=stepY;"
+        "int top=a.w&65535;int y=gl_VertexID<2?top:(a.w>>16);bool right=(gl_VertexID&1)!=0;"
         "ivec2 line=right?e.zw:e.xy;"
-        "float x=(float(line.x)+float(line.y)*(float(y-h.x)-0.5))/4096.0;"
+        "float x=(float(line.x)+float(line.y)*(float(y-top)-0.5))/4096.0;"
         "gl_Position=vec4(vec2(x+(right?1.0:-2.0),float(y))*2.0/size-1.0,0.,1.);}";
     const char *fs =
         "precision highp float;precision highp int;uniform highp usampler2D atlas;"
-        "flat in ivec4 e,h,a,b,c;\n"
+        "flat in ivec4 e,a,b,c;\n"
         "#ifdef FETCH\nlayout(location=0)inout vec4 pixel;\n#else\nout vec4 pixel;\n#endif\n"
         "uvec4 read4(int i){return texelFetch(atlas,ivec2(i&255,i>>8),0);}"
-        "void main(){int x=int(gl_FragCoord.x),y=int(gl_FragCoord.y)-h.x;"
+        "void main(){int x=int(gl_FragCoord.x),y=int(gl_FragCoord.y)-(a.w&65535);"
         "int left=e.x+e.y*y,right=e.z+e.w*y;"
         "if(x<(left>>12)||x>=(right>>12))discard;"
         "uvec3 rgb;"
-        "if(a.w<0)rgb=uvec3(h.z>>16,h.z>>8,h.z)&255u;"
+        "int palette=(b.w>>8)-1;if(palette<0)rgb=uvec3(a.x>>16,a.x>>8,a.x)&255u;"
         "else {int t=4096-(left&4095);"
         // Split the fixed-point product to avoid overflowing a signed int.
         "ivec3 p=a.xyz+c.xyz*y+(b.xyz>>12)*t+(((b.xyz&4095)*t)>>12)+b.xyz*(x-(left>>12));"
         "int idx=((int(uint(p.y>>12)<<(b.w&15)))|(p.x>>12))&c.w;"
-        "int key=int(read4(a.w+256+(idx>>2))[idx&3]);"
+        "int key=int(read4(palette+256+(idx>>2))[idx&3]);"
         "if(key==0&&(b.w&16)!=0)discard;"
-        "rgb=read4(a.w+key).bgr;"
+        "rgb=read4(palette+key).bgr;"
         "if((b.w&32)!=0)rgb=(rgb*uint((p.z>>12)&31))/31u;}"
-        "\n#ifdef FETCH\nif(h.w==1)rgb=(rgb+uvec3(pixel.rgb*255.0+0.5))>>1;\n#endif\n"
+        "\n#ifdef FETCH\nif((b.w&192)==64)rgb=(rgb+uvec3(pixel.rgb*255.0+0.5))>>1;\n#endif\n"
         "pixel=vec4(vec3(rgb)/255.0,1.0);}";
     char source[3072];
     snprintf(source, sizeof(source), "#version 300 es\n%s%s",
@@ -79,9 +79,9 @@ static int mascot_program(nj_gles2 *backend, struct MascotGpu *gpu) {
     if (!gpu->vao || !gpu->buffer) return 0;
     glBindVertexArray(gpu->vao);
     glBindBuffer(GL_ARRAY_BUFFER,gpu->buffer);
-    for (GLuint k=0;k<5;k++) {
+    for (GLuint k=0;k<4;k++) {
         glEnableVertexAttribArray(k);
-        glVertexAttribIPointer(k,4,GL_INT,20*sizeof(nj_s4),(void *)(uintptr_t)(k*16));
+        glVertexAttribIPointer(k,4,GL_INT,16*sizeof(nj_s4),(void *)(uintptr_t)(k*16));
         glVertexAttribDivisor(k,1);
     }
     glBindVertexArray(0);
@@ -124,7 +124,7 @@ static int android_mascot_draw(nj_vm *vm, nj_surface *dst, int x1, int y1, int x
     if (half && !gpu->fetch) return 0;
     if (n > gpu->capacity) {
         int count = (n+255)&~255;
-        nj_s4 *buf = realloc(gpu->segments, count*2*20*sizeof(nj_s4));
+        nj_s4 *buf = realloc(gpu->segments, count*2*16*sizeof(nj_s4));
         if (!buf) return 0;
         gpu->segments = buf;
         gpu->capacity = count;
@@ -145,7 +145,7 @@ static int android_mascot_draw(nj_vm *vm, nj_surface *dst, int x1, int y1, int x
         }
         count += android_mascot_edges(dst,x1,y1,x2,y2,v,q->color,index<0?NULL:views+index,
                                       flags,(q->material>>1)&3,index<0?-1:offsets[index],
-                                      gpu->segments + count*20);
+                                      gpu->segments + count*16);
     }
     if (!count) return 1;
 
@@ -177,7 +177,7 @@ static int android_mascot_draw(nj_vm *vm, nj_surface *dst, int x1, int y1, int x
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8UI,256,height,0,GL_RGBA_INTEGER,GL_UNSIGNED_BYTE,sheet->pixels);
     }
     glBindBuffer(GL_ARRAY_BUFFER,gpu->buffer);
-    glBufferData(GL_ARRAY_BUFFER,count*20*sizeof(nj_s4),gpu->segments,GL_STREAM_DRAW);
+    glBufferData(GL_ARRAY_BUFFER,count*16*sizeof(nj_s4),gpu->segments,GL_STREAM_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER,0);
     if (glGetError() != GL_NO_ERROR) goto disable;
     if (!android_mascot_target(vm)) return 0;

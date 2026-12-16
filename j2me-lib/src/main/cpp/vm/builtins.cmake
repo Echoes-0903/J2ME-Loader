@@ -49,9 +49,31 @@ void nj_midp_present(nj_vm *vm)]=]
                 nj_gfx blit;]=]
     # Graphics state setters never read or write pixels. Keep the journal
     # resident through clip, colour and transform changes.
-    "static int gfx_load(nj_vm *vm," "static int gfx_load_state(nj_vm *vm,"
+    # Figures only need the target dimensions and mirror scale. Share
+    # target resolution and accounting, skip font, clip and style loads.
+    "static int gfx_load(nj_vm *vm," "static int gfx_load_target(nj_vm *vm,"
+    "    int tx, ty, cx, cy, cw, ch;
+
+    if (!vm || !g_obj)" "    if (!vm || !g_obj)"
+    "    nj_midp_gfx_init(vm, g, s);
+    if (vm->port) {"
+    [=[    nj_midp_gfx_init(vm, g, s);
+    return 1;
+}
+
+static int gfx_load_state(nj_vm *vm, nj_ref g_obj, nj_gfx *g, nj_surface *scratch)
+{
+    int tx, ty, cx, cy, cw, ch;
+    if (!gfx_load_target(vm, g_obj, g, scratch)) return 0;
+    if (vm->port) {]=]
     "int nj_midp_gfx_load(nj_vm *vm,"
-    [=[int android_mascot_load(nj_vm *vm, nj_ref obj, nj_gfx *g, nj_surface *scratch)
+    [=[int android_mascot_setup(nj_vm *vm, nj_ref obj, nj_gfx *g, nj_surface *scratch)
+{
+    if (!((Runtime *)vm->port->ud)->gpu_canvas) nj_m3g_flush_why(vm, NJ_M3G_FLUSH_GFX);
+    return gfx_load_target(vm, obj, g, scratch);
+}
+
+int android_mascot_load(nj_vm *vm, nj_ref obj, nj_gfx *g, nj_surface *scratch)
 {
     if (((Runtime *)vm->port->ud)->gpu_canvas) return gfx_load_state(vm, obj, g, scratch);
     return gfx_load(vm, obj, g, scratch);
@@ -755,35 +777,44 @@ adapt_builtin(midp/nj_mascot_raster
     "typedef struct mr_coverage {" "typedef struct mr_coverage {
     nj_s4 *segments;
     int palette;"
-    "    if (has_tex || smooth || env_smooth) {
-        subpixel = 1;
-    }
-
-    for (y = y_start;"
-    [=[    if (has_tex || smooth || env_smooth) {
-        subpixel = 1;
-    }
-    if (st->coverage && st->coverage->segments) {
-        mr_coverage *c = st->coverage;
-        nj_s4 *out = c->segments + 20*c->any++;
-        nj_s4 info = has_tex ? t_wbit | ((key_idx == 0) << 4) | (tex_shaded << 5) : 0;
-        nj_s4 segment[20] = {
-            x, dx, x2, dx2, y_start, y_end, mr_flat_color(st->color, st->flat_shade), blend,
-            u, v, smooth ? s : st->flat_shade, c->palette, du, dv, ds, info,
-            du_row, dv_row, ds_row, t_mask
-        };
-        memcpy(out, segment, sizeof(segment));
-        return;
-    }
-
-    for (y = y_start;]=]
+    "static void mr_triangle(nj_surface *dst,"
+    "static inline __attribute__((always_inline)) void mr_triangle(nj_surface *dst,"
+    "                    if (left_first) {
+                        mr_fill_segment(&st,"
+    [=[                    if (coverage && coverage->segments) {
+                        // Mirror mr_fill_segment's one-subpixel seam correction.
+                        nj_s4 du = left_first ? du_start : du_end;
+                        nj_s4 dv = left_first ? dv_start : dv_end;
+                        nj_s4 ds = left_first ? ds_start : ds_end;
+                        nj_s4 info = has_tex ? tex->width_bit | ((st.key_idx == 0) << 4)
+                                               | (st.tex_shaded << 5) : 0;
+                        // Clipped queue Y coordinates are nonnegative signed shorts.
+                        // Pack two rows and use palette zero to denote a flat colour.
+                        nj_s4 segment[16] = {
+                            left_first ? x_start : x_end, left_first ? dx_start : dx_end,
+                            left_first ? x_end : x_start, left_first ? dx_end : dx_start,
+                            has_tex ? (left_first ? u_start : u_end) + (du > 0) - (du < 0)
+                                    : mr_flat_color(st.color, st.flat_shade),
+                            (left_first ? v_start : v_end) + (dv > 0) - (dv < 0),
+                            smooth ? (left_first ? s_start : s_end) + (ds > 0) - (ds < 0) : st.flat_shade,
+                            y_start | (y_draw << 16),
+                            du_across, dv_across, ds_across,
+                            info | (blend << 6) | ((coverage->palette + 1) << 8),
+                            du, dv, ds, has_tex ? tex->len_mask : 0
+                        };
+                        memcpy(coverage->segments + 16*coverage->any++, segment, sizeof(segment));
+                    } else if (left_first) {
+                        mr_fill_segment(&st,]=]
     "void nj_mascot_raster_triangle(nj_surface *dst,"
     [=[int android_mascot_edges(nj_surface *dst, int x1, int y1, int x2, int y2,
                          const nj_mascot_vertex *v, nj_u4 color, const nj_mascot_texture *tex,
                          int flags, int blend, int palette, nj_s4 *segments)
 {
     mr_coverage capture = {.segments=segments, .palette=palette};
-    mr_triangle(dst, x1, y1, x2, y2, v, color, tex, NULL, flags, blend, 0, &capture);
+    if (flags == NJ_MR_TEXTURED)
+        mr_triangle(dst, x1, y1, x2, y2, v, 0, tex, NULL, NJ_MR_TEXTURED, blend, 0, &capture);
+    else
+        mr_triangle(dst, x1, y1, x2, y2, v, color, tex, NULL, flags, blend, 0, &capture);
     return capture.any;
 }
 
@@ -902,8 +933,11 @@ static const nj_builtin_method xf_methods[] = {
     [=[#include "android_mascot_gpu.h"
 NJFN(mascot_scene_flush)]=]
     "static int m3_scene_setup("
-    "int android_mascot_load(nj_vm *, nj_ref, nj_gfx *, nj_surface *);
+    "int android_mascot_setup(nj_vm *, nj_ref, nj_gfx *, nj_surface *);
+int android_mascot_load(nj_vm *, nj_ref, nj_gfx *, nj_surface *);
 static int m3_scene_setup("
+    "if (!android_mascot_load(vm, g, &gfx, &surface)"
+    "if (!android_mascot_setup(vm, g, &gfx, &surface)"
     # A flush reads an immutable queue. Consecutive triangles often
     # use the same texture. Retain its validated view only for this flush.
     "    m3_order_sort(order,n,queue);"
@@ -982,26 +1016,34 @@ static void m3_order_sort(nj_u4 *order, nj_u4 n, const m3_qprim *q)
         android_sort_depth(order, n, q);
         return;
     }]=]
-    # Commands can flush mid-list. Reuse the field and buffer, but read
-    # the live count and refresh the array reference on growth.
+    # Cache the live int field and array storage only during this native
+    # scene. A command can reset the count mid-list or grow the array.
     "typedef struct m3_scene {"
     "typedef struct m3_scene {
-    nj_field *count_field;
-    nj_ref queue_data;"
+    nj_s4 *queue_count;
+    m3_qprim *queue_data;
+    nj_u4 queue_capacity;"
     "    sc->vm = vm; sc->self = self;"
     [=[    sc->vm = vm; sc->self = self;
-    sc->count_field = m3_field(vm, self, "_count", "I");
-    if (!sc->count_field) return 0;
-    sc->queue_data = m3_ref(vm, self, "_queue", "[B");]=]
+    nj_field *field = m3_field(vm, self, "_count", "I");
+    if (!field) return 0;
+    sc->queue_count = (nj_s4 *)nj_field_addr_fast(vm, self, field);
+    nj_ref queue = m3_ref(vm, self, "_queue", "[B");
+    sc->queue_data = (m3_qprim *)nj_array_data(queue);
+    sc->queue_capacity = nj_array_length(queue) / sizeof(m3_qprim);]=]
     [=[(nj_u4)m3_get(vm, sc->self, "_count")]=]
-    "(nj_u4)nj_field_read_int_fast(vm, sc->self, sc->count_field)"
-    [=[    data = m3_buffer(vm, sc->self, "_queue", "[B", "B", (count+1u)*(nj_u4)sizeof(q));]=]
-    [=[    nj_u4 needed = (count+1u)*(nj_u4)sizeof(q);
-    if (nj_array_length(sc->queue_data) < needed)
-        sc->queue_data = m3_buffer(vm, sc->self, "_queue", "[B", "B", needed);
-    data = sc->queue_data;]=]
+    "(nj_u4)*sc->queue_count"
+    [=[    data = m3_buffer(vm, sc->self, "_queue", "[B", "B", (count+1u)*(nj_u4)sizeof(q));
+    if (!data) return 0;]=]
+    [=[    if (count >= sc->queue_capacity) {
+        data = m3_buffer(vm, sc->self, "_queue", "[B", "B", (count+1u)*(nj_u4)sizeof(q));
+        if (!data) return 0;
+        sc->queue_data = (m3_qprim *)nj_array_data(data);
+        sc->queue_capacity = nj_array_length(data) / sizeof(q);
+    }]=]
+    "queue=(m3_qprim *)nj_array_data(data);" "queue=sc->queue_data;"
     [=[m3_set(vm, sc->self, "_count", (nj_s4)count+1);]=]
-    "nj_field_write_int_fast(vm, sc->self, sc->count_field, (nj_s4)count+1);"
+    "*sc->queue_count = (nj_s4)count+1;"
 
     [=[nj_u4 near_scale=sc->perspective?(nj_u4)sc->near_z:1u;]=]
     [=[nj_u4 near_scale=sc->perspective?(nj_u4)sc->near_z:1u;
