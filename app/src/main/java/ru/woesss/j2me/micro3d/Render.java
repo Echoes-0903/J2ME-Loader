@@ -38,6 +38,7 @@ import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.egl.EGLContext;
 import javax.microedition.khronos.egl.EGLDisplay;
 import javax.microedition.khronos.egl.EGLSurface;
+import javax.microedition.lcdui.ArtFrame;
 import javax.microedition.lcdui.Graphics;
 
 import ru.woesss.j2me.micro3d.RenderNode.FigureNode;
@@ -257,6 +258,14 @@ public class Render {
 		if (targetTexture != null) {// render to texture
 			return;
 		}
+		ArtFrame frame = targetGraphics.getArtFrame();
+		if (frame != null && frame.resident()) {
+			if (preProcess && frame.restore(false)) {
+				backCopied = true;
+				return;
+			}
+			if (!preProcess && frame.layerEmpty()) return;
+		}
 		if (!glIsTexture(bgTextureId.get(0))) {
 			bgTextureId.rewind();
 			glGenTextures(1, bgTextureId);
@@ -271,7 +280,7 @@ public class Render {
 			glActiveTexture(GL_TEXTURE1);
 			glBindTexture(GL_TEXTURE_2D, bgTextureId.get(0));
 		}
-		Bitmap targetImage = targetGraphics.getBitmap();
+		Bitmap targetImage = preProcess ? targetGraphics.getBitmap() : targetGraphics.getBitmapFor3D();
 		GLUtils.texImage2D(GL_TEXTURE_2D, 0, targetImage, 0);
 		checkGlError("texImage2D");
 
@@ -541,7 +550,10 @@ public class Render {
 				copy2d(false);
 			}
 			Rect clip = this.gClip;
-			Utils.glReadPixels(clip.left, clip.top, clip.width(), clip.height(), targetGraphics.getBitmap());
+			ArtFrame frame = targetGraphics.getArtFrame();
+			if (frame == null || !frame.capture(false, clip)) {
+				Utils.glReadPixels(clip.left, clip.top, clip.width(), clip.height(), targetGraphics.getBitmap());
+			}
 			targetGraphics = null;
 		}
 		releaseEglContext();

@@ -23,6 +23,7 @@ import android.graphics.Rect;
 import java.util.Hashtable;
 import java.util.Vector;
 
+import javax.microedition.lcdui.ArtFrame;
 import javax.microedition.lcdui.Graphics;
 
 public class Graphics3D {
@@ -48,6 +49,7 @@ public class Graphics3D {
 
 	private long handle;
 	private Bitmap buffer;
+	private ArtFrame frame;
 	private int cur_width, cur_height;
 
 	private Camera camera = null;
@@ -166,7 +168,10 @@ public class Graphics3D {
 				throw new IllegalArgumentException();
 			}
 
-			buffer = finalG.getBitmap();
+			frame = finalG.getArtFrame();
+			if (clipX != 0 || clipY != 0 || clipW != finalG.getBitmapFor3D().getWidth()
+					|| clipH != finalG.getBitmapFor3D().getHeight()) frame = null;
+			buffer = frame != null ? finalG.getBitmapFor3D() : finalG.getBitmap();
 			final int width = buffer.getWidth();
 			final int height = buffer.getHeight();
 
@@ -181,6 +186,14 @@ public class Graphics3D {
 									buffer);
 						}
 					});
+			if (frame != null && frame.resident()) {
+				if (_prepareTransfer(handle, true) && frame.restore(true)) {
+					_retainBackBuffer(handle);
+				} else {
+					finalG.getBitmap();
+					frame = null;
+				}
+			}
 			currentTarget = finalG;
 			cur_width = width;
 			cur_height = height;
@@ -220,8 +233,11 @@ public class Graphics3D {
 					new M3gRunnable() {
 						@Override
 						public void doRun() {
-							_releaseGraphics(handle,
-									0, iIsImageTarget, iIsProperRenderer, buffer);
+							boolean sent = frame != null && _prepareTransfer(handle, false)
+									&& frame.capture(true, null);
+							_releaseGraphics(handle, sent, buffer);
+							if (frame != null && !sent) frame.discard();
+							frame = null;
 						}
 					});
 		} else if (currentTarget instanceof Image2D) {
@@ -568,11 +584,11 @@ public class Graphics3D {
 
 	private native static void _bindImage(long handle, long imgHandle, boolean depth, int hintBits);
 
-	private native static void _releaseGraphics(long handle,
-												long surfaceHandle,
-												boolean aIsImageTarget,
-												boolean aIsProperRenderer,
-												Bitmap pixels);
+	private native static void _retainBackBuffer(long handle);
+
+	private native static boolean _prepareTransfer(long handle, boolean restore);
+
+	private native static void _releaseGraphics(long handle, boolean transferred, Bitmap pixels);
 
 	private native static void _releaseImage(long handle);
 

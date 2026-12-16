@@ -58,10 +58,16 @@ JNIEXPORT void JNICALL Java_javax_microedition_m3g_Graphics3D__1bindImage
 /*
  * Class:     javax_microedition_m3g_Graphics3D
  * Method:    _releaseGraphics
- * Signature: (JJZZ[I)V
+ * Signature: (JZLandroid/graphics/Bitmap;)V
  */
 JNIEXPORT void JNICALL Java_javax_microedition_m3g_Graphics3D__1releaseGraphics
-  (JNIEnv *, jclass, jlong, jlong, jboolean, jboolean, jobject);
+  (JNIEnv *, jclass, jlong, jboolean, jobject);
+
+JNIEXPORT void JNICALL Java_javax_microedition_m3g_Graphics3D__1retainBackBuffer
+  (JNIEnv *, jclass, jlong);
+
+JNIEXPORT jboolean JNICALL Java_javax_microedition_m3g_Graphics3D__1prepareTransfer
+  (JNIEnv *, jclass, jlong, jboolean);
 
 /*
  * Class:     javax_microedition_m3g_Graphics3D

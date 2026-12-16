@@ -132,6 +132,7 @@ struct M3GRenderContextImpl
     
     RenderTarget target;
     BackBuffer backBuffer;
+    M3Gbool retainedCanvas;
 #   if defined(M3G_NGL_CONTEXT_API)
     DepthBuffer depthBuffer;
 #   endif
@@ -508,6 +509,7 @@ static M3Gbool m3gBindRenderTarget(RenderContext *ctx,
 
     /* Everything checks out; set up the target parameters */
     
+    ctx->retainedCanvas = M3G_FALSE;
     ctx->target.type = targetType;
     ctx->target.width = width;
     ctx->target.height = height;
@@ -981,7 +983,7 @@ static void m3gFillTargetRect(RenderContext *ctx, M3Guint argb)
  * \internal
  * \brief Clears the current buffer(s)
  */
-static void m3gClearInternal(RenderContext *ctx, Background *bg)
+static void m3gClearInternal(RenderContext *ctx, Background *bg, M3Gbool keepOnGpu)
 {
     m3gMakeCurrent(ctx);
     
@@ -1023,7 +1025,7 @@ static void m3gClearInternal(RenderContext *ctx, Background *bg)
     
     if (bg != NULL) {
         m3gApplyBackground(ctx, bg);
-        if (ctx->target.type == SURFACE_MEMORY) {
+        if (ctx->target.type == SURFACE_MEMORY && !keepOnGpu) {
             /* Only when the color buffer was cleared does the target
              * bitmap need to be uploaded again. If color clearing is
              * disabled, the back buffer is expected to persist between
@@ -1052,7 +1054,7 @@ static void m3gClearInternal(RenderContext *ctx, Background *bg)
         m3gFillTargetRect(ctx, 0xFF000000);
         if (ctx->target.buffered) {
             ctx->backBuffer.contentsValid =
-                (ctx->target.type == SURFACE_MEMORY) ? M3G_FALSE : M3G_TRUE;
+                (ctx->target.type == SURFACE_MEMORY && !keepOnGpu) ? M3G_FALSE : M3G_TRUE;
         }
     }
         
@@ -1397,11 +1399,33 @@ M3G_API void m3gClear(M3GRenderContext context, M3GBackground hBackground)
     }
 
     if(m3gValidateBackground(ctx, bg)) {
-        m3gClearInternal(ctx, bg);
+        m3gClearInternal(ctx, bg, M3G_FALSE);
     }
     else {
         m3gRaiseError(M3G_INTERFACE(bg), M3G_INVALID_VALUE);
     }
+}
+
+M3G_API void m3gRetainBackBuffer(M3GRenderContext context)
+{
+    RenderContext *ctx = (RenderContext*) context;
+    ctx->retainedCanvas = M3G_TRUE;
+    ctx->backBuffer.contentsValid = M3G_TRUE;
+}
+
+/* Expose only a complete Canvas back buffer. The embedded host borrows
+ * the pbuffer while the renderer remains bound to its memory target. */
+M3G_API M3Gbool m3gPrepareTransfer(M3GRenderContext context, M3Gbool restore)
+{
+    RenderContext *ctx = (RenderContext*) context;
+    if (ctx->target.type != SURFACE_MEMORY || !ctx->target.buffered ||
+        (!restore && !ctx->backBuffer.contentsValid)) return M3G_FALSE;
+    m3gMakeCurrent(ctx);
+    if (m3gGetColorMaskWorkaround(M3G_INTERFACE(ctx))) {
+        m3gUpdateColorMaskStatus(ctx, M3G_TRUE, M3G_TRUE);
+    }
+    return ctx->backBuffer.glSurface != EGL_NO_SURFACE &&
+           eglGetCurrentSurface(EGL_DRAW) == ctx->backBuffer.glSurface;
 }
 
 /*!
@@ -1411,7 +1435,7 @@ M3G_API void m3gClear(M3GRenderContext context, M3GBackground hBackground)
  * bound target color buffer. Any changes to the target buffer since
  * it was bound may be overwritten.
  */
-M3G_API void m3gReleaseTarget(M3GRenderContext context)
+M3G_API void m3gReleaseTarget(M3GRenderContext context, M3Gbool transferred)
 {
     RenderContext *ctx = (RenderContext*) context;
     M3G_VALIDATE_OBJECT(ctx);
@@ -1428,11 +1452,11 @@ M3G_API void m3gReleaseTarget(M3GRenderContext context)
         m3gUpdateColorMaskStatus(ctx, M3G_TRUE, M3G_TRUE);
     }
 
-    glFinish();
+    if (!transferred) glFinish();
 
     /* Update the real target if we rendered into the back buffer */
-    
-    if (ctx->target.buffered && ctx->backBuffer.contentsValid) {
+
+    if (!transferred && ctx->target.buffered && ctx->backBuffer.contentsValid) {
         m3gUpdateTargetBuffer(ctx);
     }
 
@@ -1776,7 +1800,8 @@ M3G_API void m3gRenderWorld(M3GRenderContext context, M3GWorld hWorld)
 	m3gSetCamera(ctx, camera, NULL);
 
     if (m3gValidateBackground(ctx, world->background)) {
-    	m3gClearInternal(ctx, world->background);
+        /* No Java drawing can intervene between a World's clear and render. */
+        m3gClearInternal(ctx, world->background, ctx->retainedCanvas);
     }
     else {
         m3gRaiseError(M3G_INTERFACE(world), M3G_INVALID_OPERATION);

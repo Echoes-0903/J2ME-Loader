@@ -155,7 +155,7 @@ JNIEXPORT void JNICALL Java_javax_microedition_m3g_Graphics3D__1setViewport
 static void releaseTarget(M3GRenderContext aCtx)
 {
     //eglWaitGL();
-    m3gReleaseTarget(aCtx);
+    m3gReleaseTarget(aCtx, M3G_FALSE);
 }
 
 
@@ -203,13 +203,30 @@ static void releaseGraphicsTarget(M3GRenderContext aCtx, CMIDGraphics *aGraphics
         }
     }
 */
+JNIEXPORT void JNICALL Java_javax_microedition_m3g_Graphics3D__1retainBackBuffer
+(JNIEnv* aEnv, jclass, jlong handle)
+{
+    M3G_DO_LOCK
+    m3gRetainBackBuffer((M3GRenderContext)handle);
+    M3G_DO_UNLOCK(aEnv)
+}
+
+JNIEXPORT jboolean JNICALL Java_javax_microedition_m3g_Graphics3D__1prepareTransfer
+(JNIEnv* aEnv, jclass, jlong handle, jboolean restore)
+{
+    M3G_DO_LOCK
+    jboolean ok = m3gPrepareTransfer((M3GRenderContext)handle, restore);
+    M3G_DO_UNLOCK(aEnv)
+    return ok;
+}
+
 JNIEXPORT void JNICALL Java_javax_microedition_m3g_Graphics3D__1releaseGraphics
 (JNIEnv* aEnv, jclass, jlong aHandle,
- jlong aSurfaceHandle, jboolean /*aIsImageTarget*/, jboolean /*aIsProperRenderer*/, jobject bitmap)
+ jboolean transferred, jobject bitmap)
 {
     M3G_DO_LOCK
 
-    releaseTarget((M3GRenderContext)aHandle);
+    m3gReleaseTarget((M3GRenderContext)aHandle, transferred);
 
     // Release used target surface
 

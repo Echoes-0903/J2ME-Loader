@@ -27,6 +27,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 
 import javax.microedition.lcdui.Alert;
+import javax.microedition.lcdui.ArtFrame;
 import javax.microedition.lcdui.Canvas;
 import javax.microedition.lcdui.Displayable;
 import javax.microedition.lcdui.Display;
@@ -119,6 +120,10 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 	// Applied on the MIDP queue, independently of the paused/running lifecycle state.
 	private long appliedTouchInputRevision;
 	private boolean touchInputEnabled = true;
+	private ArtFrame artFrame;
+
+	@Override public ArtFrame getArtFrame() { return artFrame; }
+
 	private final ExternalVideoOutput gatedVideoOutput = new ExternalVideoOutput() {
 		@Override public void onFrame(Bitmap bitmap) {
 			ExternalVideoOutput output = videoOutput;
@@ -139,7 +144,9 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 				}
 			}
 			if (vm != null) vm.publish(output, bitmap);
-			else if (output != null) output.onFrame(bitmap);
+			else if (output != null && (artFrame == null || !artFrame.present(output, bitmap))) {
+				output.onFrame(bitmap);
+			}
 		}
 		@Override public void onVideoSizeChanged(int width, int height) {
 			ExternalVideoOutput output = videoOutput;
@@ -257,6 +264,7 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 		MediaRuntimeAudio.setHostPaused(true);
 		boolean privateVm = config.isPrivateVmEnabled();
 		m3gGpu = privateVm && config.isPrivateM3gGpuEnabled();
+		if (!privateVm && config.isPrivateM3gGpuEnabled()) artFrame = new ArtFrame();
 		boolean jit = privateVm && config.isArm64JitEnabled();
 		if (privateVm && config.isPrivateLcdUiEnabled()) vmUi = new VmLcdUi(this);
 		setState(State.PREPARING);
@@ -779,6 +787,7 @@ public final class J2meSession implements J2meHost, AutoCloseable {
 				old.clearDisplayableView();
 			}
 			ContextHolder.detachHost(this);
+			if (artFrame != null) artFrame.close();
 			if (bluetooth != null) {
 				bluetooth.close();
 				if (javax.bluetooth.VirtualBluetooth.current() == bluetooth) javax.bluetooth.VirtualBluetooth.install(null);

@@ -1024,6 +1024,9 @@ public abstract class Canvas extends Displayable {
 			}
 			Graphics g = offscreen.getSingleGraphics();
 			g.reset(l, t, r, b);
+			J2meHost host = ContextHolder.getHost();
+			ArtFrame frame = host == null ? null : host.getArtFrame();
+			if (frame != null) frame.attach(g);
 			try {
 				paint(g);
 			} catch (Throwable e) {
@@ -1031,6 +1034,15 @@ public abstract class Canvas extends Displayable {
 			}
 			if (isPaintBufferDirty()) {
 				synchronized (bufferLock) {
+					if (frame != null && frame.resident()) {
+						ExternalVideoOutput output = ContextHolder.getExternalVideoOutput();
+						if (output != null) {
+							// The session gates both delivery paths and ticks input exactly once.
+							output.onFrame(g.getBitmapFor3D());
+							return;
+						}
+						frame.read();
+					}
 					copyPaintBuffer(offscreenCopy.getBitmap());
 				}
 			}

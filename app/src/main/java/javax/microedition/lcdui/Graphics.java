@@ -55,6 +55,7 @@ public class Graphics implements
 
 	private final Canvas canvas;
 	private final Image image;
+	ArtFrame frame;
 
 	private final Paint drawPaint = new Paint();
 	private final Paint fillPaint = new Paint();
@@ -541,7 +542,7 @@ public class Graphics implements
 						 int x_dest, int y_dest, int anchor) {
 		if (width <= 0 || height <= 0) return;
 		final int[] pixels = new int[width * height];
-		image.getBitmap().getPixels(pixels, 0, width, x_src, y_src, width, height);
+		getBitmap().getPixels(pixels, 0, width, x_src, y_src, width, height);
 		float dx;
 		if ((anchor & Graphics.RIGHT) != 0) {
 			dx = x_dest - width;
@@ -563,13 +564,23 @@ public class Graphics implements
 
 	public void getPixels(int[] pixels, int offset, int stride,
 						  int x, int y, int width, int height) {
-		Bitmap b = image.getBitmap();
+		Bitmap b = getBitmap();
 		int w = Math.min(width, b.getWidth() - x);
 		int h = Math.min(height, b.getHeight() - y);
 		b.getPixels(pixels, offset, stride, x, y, w, h);
 	}
 
+	public ArtFrame getArtFrame() {
+		return frame != null && frame.owns(image.getBitmap()) ? frame : null;
+	}
+
+	public Bitmap getBitmapFor3D() {
+		return image.getBitmap();
+	}
+
 	public Bitmap getBitmap() {
+		ArtFrame gpu = getArtFrame();
+		if (gpu != null) gpu.read();
 		return image.getBitmap();
 	}
 
