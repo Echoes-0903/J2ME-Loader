@@ -74,15 +74,17 @@ static int mascot_program(nj_gles2 *backend, struct MascotGpu *gpu) {
         return 0;
     }
     gpu->program = program;
-    glGenBuffers(1, &gpu->buffer);
-    glGenVertexArrays(1, &gpu->vao);
-    if (!gpu->vao || !gpu->buffer) return 0;
-    glBindVertexArray(gpu->vao);
-    glBindBuffer(GL_ARRAY_BUFFER,gpu->buffer);
-    for (GLuint k=0;k<4;k++) {
-        glEnableVertexAttribArray(k);
-        glVertexAttribIPointer(k,4,GL_INT,16*sizeof(nj_s4),(void *)(uintptr_t)(k*16));
-        glVertexAttribDivisor(k,1);
+    glGenBuffers(3, gpu->buffer);
+    glGenVertexArrays(3, gpu->vao);
+    for (int i = 0; i < 3; ++i) {
+        if (!gpu->vao[i] || !gpu->buffer[i]) return 0;
+        glBindVertexArray(gpu->vao[i]);
+        glBindBuffer(GL_ARRAY_BUFFER, gpu->buffer[i]);
+        for (GLuint k = 0; k < 4; k++) {
+            glEnableVertexAttribArray(k);
+            glVertexAttribIPointer(k,4,GL_INT,16*sizeof(nj_s4),(void *)(uintptr_t)(k*16));
+            glVertexAttribDivisor(k,1);
+        }
     }
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER,0);
@@ -91,7 +93,7 @@ static int mascot_program(nj_gles2 *backend, struct MascotGpu *gpu) {
 }
 
 static int android_mascot_draw(nj_vm *vm, nj_surface *dst, int x1, int y1, int x2, int y2,
-                               const m3_qprim *queue, const nj_u4 *order, nj_u4 n, nj_ref refs) {
+                               const m3_qprim *queue, nj_u4 *order, nj_u4 n, nj_ref refs) {
     Runtime *rt = vm->port->ud;
     struct MascotGpu *gpu = &rt->mascot;
     // Small scenes cost less in software. Once the Canvas is resident,
@@ -129,25 +131,63 @@ static int android_mascot_draw(nj_vm *vm, nj_surface *dst, int x1, int y1, int x
         gpu->segments = buf;
         gpu->capacity = count;
     }
+    // The streaming slot handles changing scenes and small HUD batches.
+    // Stable-size single-atlas scenes often alternate between two poses.
+    int clip[] = {x1, y1, x2, y2};
+    unsigned slot = 0;
     int count = 0;
-    for (nj_u4 i = 0; i < n; ++i) {
-        const m3_qprim *q = &queue[order[i]];
-        int index = q->texture-1, flags = q->texture ? NJ_MR_TEXTURED : 0;
-        if (q->material & NJ_MASCOT_MAT_COLORKEY) flags |= NJ_MR_COLORKEY;
-        if (q->material & NJ_MASCOT_MAT_LIGHTING) {
-            flags |= NJ_MR_SHADED;
-            if (!(q->material & NJ_MASCOT_MAT_FLAT_NORMAL)) flags |= NJ_MR_LIGHTING;
+    if (n >= 768 && textures == 1) {
+        if (n == gpu->last_size) {
+            for (unsigned i = 0; i < 2; ++i) {
+                struct MascotBatch *batch = &gpu->batches[i];
+                if (batch->size != n || batch->width_bit != views[0].width_bit ||
+                    batch->len_mask != views[0].len_mask || memcmp(batch->clip, clip, sizeof(clip)) ||
+                    memcmp(batch->queue, queue, n * sizeof(*queue))) continue;
+                slot = i + 1;
+                count = batch->segments;
+                break;
+            }
+            if (!slot) slot = 1 + (gpu->next_batch++ & 1);
         }
-        nj_mascot_vertex v[3];
-        for (int j = 0; j < 3; ++j) {
-            const m3_qv *p = q->v+j;
-            v[j] = (nj_mascot_vertex){p->x,p->y,p->u,p->v,p->light};
-        }
-        count += android_mascot_edges(dst,x1,y1,x2,y2,v,q->color,index<0?NULL:views+index,
-                                      flags,(q->material>>1)&3,index<0?-1:offsets[index],
-                                      gpu->segments + count*16);
+        gpu->last_size = n;
     }
-    if (!count) return 1;
+    if (!count) {
+        m3_order_sort(order, n, queue);
+        for (nj_u4 i = 0; i < n; ++i) {
+            const m3_qprim *q = &queue[order[i]];
+            int index = q->texture-1, flags = q->texture ? NJ_MR_TEXTURED : 0;
+            if (q->material & NJ_MASCOT_MAT_COLORKEY) flags |= NJ_MR_COLORKEY;
+            if (q->material & NJ_MASCOT_MAT_LIGHTING) {
+                flags |= NJ_MR_SHADED;
+                if (!(q->material & NJ_MASCOT_MAT_FLAT_NORMAL)) flags |= NJ_MR_LIGHTING;
+            }
+            nj_mascot_vertex v[3];
+            for (int j = 0; j < 3; ++j) {
+                const m3_qv *p = q->v+j;
+                v[j] = (nj_mascot_vertex){p->x,p->y,p->u,p->v,p->light};
+            }
+            count += android_mascot_edges(dst,x1,y1,x2,y2,v,q->color,index<0?NULL:views+index,
+                                          flags,(q->material>>1)&3,index<0?-1:offsets[index],
+                                          gpu->segments + count*16);
+        }
+        if (!count) return 1;
+
+        if (slot) {
+            struct MascotBatch *batch = &gpu->batches[slot - 1];
+            void *copy = batch->size == n ? batch->queue : realloc(batch->queue, n * sizeof(*queue));
+            if (copy) {
+                batch->queue = memcpy(copy, queue, n * sizeof(*queue));
+                batch->size = n;
+                batch->segments = count;
+                batch->width_bit = views[0].width_bit;
+                batch->len_mask = views[0].len_mask;
+                memcpy(batch->clip, clip, sizeof(clip));
+            } else slot = 0;
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, gpu->buffer[slot]);
+        glBufferData(GL_ARRAY_BUFFER,count*16*sizeof(nj_s4),gpu->segments,GL_STREAM_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER,0);
+    }
 
     // The guest may mutate or replace a blob. Only retain matched bytes.
     // Single-texture HUD draws often alternate with a multi-texture scene.
@@ -157,7 +197,7 @@ static int android_mascot_draw(nj_vm *vm, nj_surface *dst, int x1, int y1, int x
     int height = (bytes+1023)/1024, changed = height != sheet->height;
     if (changed) {
         nj_u1 *atlas = calloc(height,1024);
-        if (!atlas) return 0;
+        if (!atlas) goto disable;
         free(sheet->pixels);
         sheet->pixels = atlas;
         sheet->height = height;
@@ -176,9 +216,6 @@ static int android_mascot_draw(nj_vm *vm, nj_surface *dst, int x1, int y1, int x
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8UI,256,height,0,GL_RGBA_INTEGER,GL_UNSIGNED_BYTE,sheet->pixels);
     }
-    glBindBuffer(GL_ARRAY_BUFFER,gpu->buffer);
-    glBufferData(GL_ARRAY_BUFFER,count*16*sizeof(nj_s4),gpu->segments,GL_STREAM_DRAW);
-    glBindBuffer(GL_ARRAY_BUFFER,0);
     if (glGetError() != GL_NO_ERROR) goto disable;
     if (!android_mascot_target(vm)) return 0;
     glUseProgram(gpu->program);
@@ -186,7 +223,7 @@ static int android_mascot_draw(nj_vm *vm, nj_surface *dst, int x1, int y1, int x
     glBindTexture(GL_TEXTURE_2D,sheet->texture);
     glEnable(GL_SCISSOR_TEST);
     glScissor(x1,y1,x2-x1,y2-y1);
-    glBindVertexArray(gpu->vao);
+    glBindVertexArray(gpu->vao[slot]);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP,0,4,count);
     glBindVertexArray(0);
     glDisable(GL_SCISSOR_TEST);

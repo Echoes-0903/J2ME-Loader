@@ -948,13 +948,13 @@ static int m3_scene_setup("
     "    m3_order_sort(order,n,queue);"
     [=[    nj_ref last_texture = NULL;
     nj_mascot_texture view;
-    m3_order_sort(order,n,queue);
     if (!hd && android_mascot_draw(vm, gfx.surf, x1, y1, x2, y2, queue, order, n, refs)) {
         vm->tris += n;
         m3_scene_reset(vm,self);
         return NJ_OK;
     }
-    android_observe(vm);]=]
+    android_observe(vm);
+    m3_order_sort(order,n,queue);]=]
     "            raster_status=nj_mascot_raster_draw_accel(gfx.surf,x1,y1,x2,y2,v,&mat,"
     [=[            if (tex && !(mat.flags & NJ_MR_ENVMAP) && !vm->port->gfx_raster) {
                 raster_status = NJ_MR_OK;

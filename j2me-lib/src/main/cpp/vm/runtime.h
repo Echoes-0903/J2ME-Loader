@@ -18,7 +18,13 @@ typedef struct {
     int gpu_disabled;
     nj_ref gpu_canvas;
     struct MascotGpu {
-        unsigned program, buffer, vao;
+        unsigned program, buffer[3], vao[3];
+        unsigned last_size, next_batch;
+        struct MascotBatch {
+            void *queue;
+            unsigned size, segments;
+            int clip[4], width_bit, len_mask;
+        } batches[2];
         int fetch, disabled, capacity, size_location;
         nj_u8 last_flush;
         int heavy_hud;

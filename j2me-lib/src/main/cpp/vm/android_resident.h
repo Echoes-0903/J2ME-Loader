@@ -1,6 +1,7 @@
 #pragma once
 
 #include <android/log.h>
+#include <GLES3/gl3.h>
 
 // ARGB is stored as BGRA bytes on Android. The upload buffer never
 // aliases the Canvas. Keep each row independent of its source stride.
@@ -117,14 +118,23 @@ int android_mascot_bind(nj_gles2 *s, nj_surface *canvas, int reuse) {
         int result = nj_gles2_triangles_begin(s, &session);
         s->discard_depth = 0;
         if (result != NJ_GFX_ACCEL_DONE) return 0;
+        // Allocate storage on the first Mascot bind. The slot has no
+        // cached contents until a panel has actually been uploaded.
+        struct overlay_slot *panel = &s->overlays[ANDROID_OVERLAYS];
+        if (!panel->texture) {
+            s->gl.GenTextures(1, &panel->texture);
+            if (panel->texture) {
+                texture(s, panel->texture);
+                texture_upload(s, &panel->storage, canvas->width, canvas->height, GL_RGBA, NULL);
+            }
+        }
         s->tri_session_have = 1;
         s->tri_session_cx1 = canvas->width;
         s->tri_session_cy1 = canvas->height;
     } else if (!s->tri_session || s->tri_session_w != canvas->width ||
                s->tri_session_h != canvas->height) return 0;
-    // Mascot may start the next frame with a partial draw. Keep the
-    // Canvas writable without reading the previously presented LCD.
-    s->opaque = 0;
+    // Mascot writes opaque fragments, preserving the opacity established
+    // by the initial solid seed or a later full Canvas clear.
     frame_neutral(s);
     s->gl.BindFramebuffer(GL_FRAMEBUFFER, s->framebuffer);
     s->gl.Viewport(0, 0, canvas->width, canvas->height);
@@ -143,7 +153,7 @@ int android_covers(nj_gles2 *s, int x, int y, int right, int bottom) {
 // Cache the actual clipped pixels, never a pointer into the guest heap.
 // Mutable Images and the shared glyph scratch buffer can change between draws.
 static GLuint android_overlay(nj_gles2 *s, int w, int h, const nj_surface *panel) {
-    // Compare a tightly packed panel before converting ARGB to RGBA.
+    // Panel slots retain Android BGRA bytes; sprite slots use staged RGBA.
     const void *pixels = panel ? panel->pixels : s->upload;
     size_t bytes = (size_t)w * h * 4;
     if (bytes <= 128 * 1024 || panel) {
@@ -152,25 +162,30 @@ static GLuint android_overlay(nj_gles2 *s, int w, int h, const nj_surface *panel
         unsigned end = panel ? ANDROID_OVERLAYS + 1 : ANDROID_OVERLAYS;
         for (unsigned i = first; i < end; ++i) {
             struct overlay_slot *slot = &s->overlays[i];
-            if (slot->storage.width == w && slot->storage.height == h &&
+            if (slot->rgba && slot->storage.width == w && slot->storage.height == h &&
                 !memcmp(slot->rgba, pixels, bytes)) {
                 ++s->sprite_hits;
                 return slot->texture;
             }
         }
-        if (panel) {
-            if (!reserve(&s->upload, &s->upload_size, bytes)) return 0;
-            android_stage_color(s, panel, 0, 0, w, h);
-        }
         struct overlay_slot *slot = &s->overlays[panel ? first : s->next_overlay++ % end];
         if (!slot->texture) s->gl.GenTextures(1, &slot->texture);
         if (slot->texture && reserve(&slot->rgba, &slot->capacity, bytes)) {
             texture(s, slot->texture);
-            if (!texture_upload(s, &slot->storage, w, h, GL_RGBA, s->upload)) return 0;
+            if (panel) {
+                // The dedicated panel texture receives Android BGRA bytes.
+                s->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+                s->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+            }
+            if (!texture_upload(s, &slot->storage, w, h, GL_RGBA, pixels)) return 0;
             memcpy(slot->rgba, pixels, bytes);
             ++s->sprite_uploads;
             return slot->texture;
         }
+    }
+    if (panel) {
+        if (!reserve(&s->upload, &s->upload_size, bytes)) return 0;
+        android_stage_color(s, panel, 0, 0, w, h);
     }
     texture(s, s->source);
     ++s->sprite_uploads;
@@ -219,6 +234,10 @@ int android_sprite(nj_gles2 *s, const nj_gfx *g, const nj_gfx_blit *b) {
     return draw_overlay(s, x, y, w, h, NULL);
 }
 
+int android_restart_canvas(nj_gles2 *s) {
+    return prepare(s, s->tri_session_w, s->tri_session_h);
+}
+
 int android_fill(nj_gles2 *s, const nj_gfx *g, int x, int y, int w, int h) {
     x -= s->tri_session_x;
     y -= s->tri_session_y;
@@ -231,6 +250,7 @@ int android_fill(nj_gles2 *s, const nj_gfx *g, int x, int y, int w, int h) {
     s->gl.Scissor(x, y, w, h);
     s->gl.ClearColor(((c >> 16) & 255) / 255.f, ((c >> 8) & 255) / 255.f, (c & 255) / 255.f, 1.f);
     s->gl.Clear(GL_COLOR_BUFFER_BIT);
+    if (!x && !y && w == s->tri_session_w && h == s->tri_session_h) s->opaque = 1;
     s->gl.Disable(GL_SCISSOR_TEST);
     if (!clean_errors(s)) return -1;
     return x >= 0 && y >= 0 && x + w <= s->tri_session_w && y + h <= s->tri_session_h;

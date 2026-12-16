@@ -10,7 +10,7 @@ typedef struct M3gGpu {
     EGLSurface surface;
     nj_gles2 *backend;
     nj_surface canvas, panel;
-    int panel_active, panel_used;
+    int panel_active, panel_used, mascot_canvas;
     unsigned texture, frames;
     int kept, promoted, changed, presented, delivered, cpu_only, failed;
 } M3gGpu;
@@ -44,6 +44,7 @@ static void m3g_destroy(Runtime *rt) {
     if (g->display) eglTerminate(g->display);
     free(g->panel.pixels);
     free(rt->mascot.segments);
+    for (int i = 0; i < 2; ++i) free(rt->mascot.batches[i].queue);
     for (int i = 0; i < 2; ++i) free(rt->mascot.atlases[i].pixels);
     memset(&rt->mascot, 0, sizeof(rt->mascot));
     free(g);
@@ -68,6 +69,10 @@ static int m3g_open(M3gGpu *g) {
     return g->context != EGL_NO_CONTEXT;
 }
 
+static int bind_gpu(M3gGpu *g) {
+    return m3g_current(g) || eglMakeCurrent(g->display, g->surface, g->surface, g->context);
+}
+
 // Only bind the triangle backend on frames that actually draw a mesh.
 // NanoJ2ME journals compatible packets and replays declined lists in software.
 void android_m3g_begin(nj_vm *vm) {
@@ -79,7 +84,7 @@ void android_m3g_begin(nj_vm *vm) {
         rt->gpu = g = calloc(1, sizeof(*g));
         if (!g || !m3g_open(g)) goto fail;
     }
-    if (!eglMakeCurrent(g->display, g->surface, g->surface, g->context)) goto fail;
+    if (!bind_gpu(g)) goto fail;
     if (!g->backend) {
         nj_gles2_config config = {.is_current = m3g_current, .ud = g};
         g->backend = nj_gles2_create(&config);
@@ -106,15 +111,12 @@ fail:
 void *android_owner(nj_gles2 *);
 int android_keep(nj_gles2 *, nj_surface *, nj_u4 *);
 int android_covers(nj_gles2 *, int, int, int, int);
+int android_restart_canvas(nj_gles2 *);
 int android_fill(nj_gles2 *, const nj_gfx *, int, int, int, int);
 int android_sprite(nj_gles2 *, const nj_gfx *, const nj_gfx_blit *);
 unsigned android_compose(nj_gles2 *, nj_surface *, int *);
 unsigned android_screen_serial(nj_gles2 *);
 int android_read_screen(nj_gles2 *);
-
-static int bind_gpu(M3gGpu *g) {
-    return m3g_current(g) || eglMakeCurrent(g->display, g->surface, g->surface, g->context);
-}
 
 static void detach_gpu(M3gGpu *g) {
     if (g && m3g_current(g)) eglMakeCurrent(g->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -167,6 +169,7 @@ static int keep_canvas(void *ud, nj_u4 *submitted) {
     M3gGpu *g = android_owner(ud);
     if (android_keep(g->backend, &g->canvas, submitted)) {
         g->promoted = 0;
+        g->mascot_canvas = 0;
         g->kept = g->changed = 1;
         return NJ_GFX_ACCEL_DONE;
     }
@@ -176,6 +179,10 @@ static int keep_canvas(void *ud, nj_u4 *submitted) {
 static int sprite(void *ud, const nj_gfx *gfx, const nj_gfx_blit *b) {
     Runtime *rt = ud;
     M3gGpu *g = rt->gpu;
+    if (g->promoted) {
+        android_observe(rt->vm);
+        return NJ_GFX_ACCEL_DECLINE;
+    }
     if (g->panel_active) {
         if (b->rop != NJ_ROP_PAINT || b->xor_enabled || b->pixels == gfx->surf->pixels) {
             android_observe(rt->vm);
@@ -195,6 +202,16 @@ static int sprite(void *ud, const nj_gfx *gfx, const nj_gfx_blit *b) {
 static int canvas_fill(void *ud, const nj_gfx *gfx, int x, int y, int w, int h) {
     Runtime *rt = ud;
     M3gGpu *g = rt->gpu;
+    // A covering fill can start a new writable frame without copying
+    // the previous LCD. Partial draws must preserve the old contents.
+    if (g->promoted) {
+        if (x || y || w != g->canvas.width || h != g->canvas.height ||
+            gfx->use_xor || (gfx->color >> 24) != 255 || !android_restart_canvas(g->backend)) {
+            android_observe(rt->vm);
+            return NJ_GFX_ACCEL_DECLINE;
+        }
+        g->promoted = 0;
+    }
     // A large opaque panel over a Mascot scene typically precedes many
     // border tiles and labels. Batch them without touching the guest image.
     if (!g->panel_active && rt->mascot.last_flush && !gfx->use_xor && (gfx->color >> 24) == 255 &&
@@ -235,7 +252,7 @@ void android_accelerate(nj_vm *vm, nj_gfx *gfx) {
     static const nj_gfx_accel accel = {NJ_GFX_ACCEL_VERSION, canvas_fill, sprite};
     Runtime *rt = vm->port->ud;
     // Drawing after a swap must not overwrite the completed LCD.
-    if (rt->rendering && !rt->gpu->promoted && !mascot_heavy_hud(rt) &&
+    if (rt->rendering && (!rt->gpu->promoted || rt->gpu->mascot_canvas) && !mascot_heavy_hud(rt) &&
         gfx->surf->pixels == rt->gpu->canvas.pixels && bind_gpu(rt->gpu))
         nj_gfx_set_accel(gfx, &accel, rt);
     else
@@ -246,6 +263,10 @@ int android_glyphs(nj_gles2 *, nj_gfx *, const nj_u2 *, int, int, int, int);
 
 void android_draw_text(nj_vm *vm, nj_gfx *gfx, const nj_u2 *text, int len, int x, int y, int anchor) {
     Runtime *rt = vm->port->ud;
+    if (rt->gpu_canvas && rt->gpu->promoted) {
+        android_observe(vm);
+        nj_gfx_set_accel(gfx, NULL, NULL);
+    }
     if (rt->gpu_canvas) {
         if (rt->gpu->panel_active && !gfx->use_xor && (gfx->color >> 24) == 255) {
             nj_gfx layer = *gfx;
@@ -348,6 +369,7 @@ int android_mascot_target(nj_vm *vm) {
     M3gGpu *g = rt->gpu;
     flush_panel(g);
     if (!android_mascot_bind(g->backend, &g->canvas, !!rt->gpu_canvas)) return 0;
+    g->mascot_canvas = 1;
     rt->gpu_canvas = android_canvas(vm);
     g->promoted = 0;
     g->changed = 1;
