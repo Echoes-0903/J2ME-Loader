@@ -14,7 +14,7 @@ typedef struct M3gGpu {
     int kept, changed, presented, delivered, cpu_only, failed;
 } M3gGpu;
 
-unsigned android_readbacks(nj_gles2 *s);
+void android_log_frames(nj_gles2 *s, unsigned frames);
 
 static int m3g_current(void *ud) {
     return eglGetCurrentContext() == ((M3gGpu *)ud)->context;
@@ -31,7 +31,7 @@ static void m3g_destroy(Runtime *rt) {
         eglDestroyContext(g->display, g->context);
     }
     if (g->backend) {
-        __android_log_print(ANDROID_LOG_INFO, "J2meVm", "GL frames=%u readbacks=%u", g->frames, android_readbacks(g->backend));
+        android_log_frames(g->backend, g->frames);
         nj_gles2_stats stats;
         nj_gles2_get_stats(g->backend, &stats);
         __android_log_print(ANDROID_LOG_INFO, "J2meVm", "M3G GLES triangles=%llu batches=%llu declines=%llu",
@@ -175,11 +175,10 @@ int android_glyphs(nj_gles2 *, nj_gfx *, const nj_u2 *, int, int, int, int);
 void android_draw_text(nj_vm *vm, nj_gfx *gfx, const nj_u2 *text, int len, int x, int y, int anchor) {
     Runtime *rt = vm->port->ud;
     if (rt->gpu_canvas) {
-        if (android_glyphs(rt->gpu->backend, gfx, text, len, x, y, anchor)) {
-            rt->gpu->changed = 1;
-            return;
-        }
-        android_observe(vm);
+        int drawn = android_glyphs(rt->gpu->backend, gfx, text, len, x, y, anchor);
+        rt->gpu->changed = 1;
+        if (drawn > 0) return;
+        if (drawn < 0) android_observe(vm);
         nj_gfx_set_accel(gfx, NULL, NULL);
     }
     nj_gfx_draw_text(gfx, text, len, x, y, anchor);

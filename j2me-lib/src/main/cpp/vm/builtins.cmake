@@ -291,7 +291,27 @@ static int nj_midp_pointer_inner(nj_vm *vm, int x, int y, int kind);]=]
 # bind invalidates it. Only intermediate lists need a second pass to export Z.
 file(READ "${nano}/src/port/gles2/nj_gfx_triangles_gles2.inc" triangles)
 adapt_builtin(port/gles2/nj_gfx_gles2
-    "struct nj_gles2 {" "struct nj_gles2 { int discard_depth; unsigned readbacks;"
+    "struct nj_gles2 {" [=[#define ANDROID_OVERLAYS 8
+struct nj_gles2 {
+    int discard_depth;
+    unsigned readbacks, sprite_hits, sprite_uploads, clears, border_bytes;
+    struct overlay_slot {
+        GLuint texture;
+        texture_storage storage;
+        nj_u1 *rgba;
+        size_t capacity;
+    } overlays[ANDROID_OVERLAYS];
+    unsigned next_overlay;
+    nj_u1 *border;
+    size_t border_capacity;
+    int border_x, border_y, border_w, border_h;]=]
+    "triangles_abandon(s); free(s->upload);" [=[triangles_abandon(s);
+        for (unsigned i = 0; i < ANDROID_OVERLAYS; ++i) free(s->overlays[i].rgba);
+        free(s->border);
+        free(s->upload);]=]
+    "    s->gl.DeleteTextures(1, &s->source);" [=[    for (unsigned i = 0; i < ANDROID_OVERLAYS; ++i)
+        s->gl.DeleteTextures(1, &s->overlays[i].texture);
+    s->gl.DeleteTextures(1, &s->source);]=]
     [=[#include "nj_gfx_triangles_gles2.inc"]=]
     "${triangles}
 int android_last_begin(void *ud, const nj_gfx_triangles_session *session) {
@@ -371,6 +391,8 @@ static int triangles_run(]=]
     "    for(i=0;i<(nj_u4)h;++i)for(j=0;j<(nj_u4)w;++j) {
         nj_u4 c=nj_surface_get(surf,x+(int)j,y+(int)i);"
     [=[    if (surf->format == NJ_PIXFMT_ARGB8888) {
+        if (s->discard_depth && android_solid_clear(s, surf, x, y, w, h, depth, stride))
+            return clean_errors(s) && current(s);
         if (!android_stage_color(s, surf, x, y, w, h)) return 0;
     } else for(i=0;i<(nj_u4)h;++i)for(j=0;j<(nj_u4)w;++j) {
         nj_u4 c=nj_surface_get(surf,x+(int)j,y+(int)i);]=]

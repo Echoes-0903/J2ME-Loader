@@ -47,6 +47,7 @@ final class PrivateMidlet extends MIDlet {
 		long replacement = restore(handle, payload, canvas.pixels, running, canvas.hasPointerEvents());
 		if (replacement == 0) return false;
 		handle = replacement;
+		canvas.glStorage = new Object();
 		if (session.vmUi != null) session.vmUi.refresh(handle, true);
 		restoredFrame = true;
 		canvas.wakeAt = canvas.nextTick = 0;
@@ -68,6 +69,7 @@ final class PrivateMidlet extends MIDlet {
 	public synchronized void startApp() {
 		if (handle == 0) {
 			System.loadLibrary("j2me_vm");
+			canvas.glStorage = new Object();
 			try (FileInputStream input = new FileInputStream(jar)) {
 				FileChannel channel = input.getChannel();
 				ByteBuffer bytes = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
@@ -149,7 +151,7 @@ final class PrivateMidlet extends MIDlet {
 					int texture = acquireFrame(handle);
 					boolean consumed = false;
 					try {
-						consumed = texture != 0 && output.onGlFrame(texture, getWidth(), getHeight());
+						consumed = texture != 0 && publishTexture(output, texture);
 					} catch (NoSuchMethodError legacy) {
 						// API 2 hosts predating the optional GL callback.
 					} finally {
@@ -174,10 +176,19 @@ final class PrivateMidlet extends MIDlet {
 			output.onFrame(target);
 		}
 
+		private boolean publishTexture(ExternalVideoOutput output, int texture) {
+			try {
+				return output.onGlFrame(texture, getWidth(), getHeight(), glStorage);
+			} catch (NoSuchMethodError legacy) {
+				return output.onGlFrame(texture, getWidth(), getHeight());
+			}
+		}
+
 		// The snapshot also serves as the previous frame for exact duplicate detection.
 		private final ByteBuffer pixels = ByteBuffer.allocateDirect(getWidth() * getHeight() * 4)
 				.order(ByteOrder.nativeOrder());
 		private boolean glFrame;
+		private Object glStorage;
 		private boolean direct = true;
 		private int[] colors;
 

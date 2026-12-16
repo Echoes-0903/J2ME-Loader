@@ -29,6 +29,11 @@ public interface ExternalVideoOutput {
 		return false;
 	}
 
+	/** The same non-null storage token identifies one texture allocation, even if its name is reused. */
+	default boolean onGlFrame(int texture, int width, int height, Object storage) {
+		return onGlFrame(texture, width, height);
+	}
+
 	default void onVideoSizeChanged(int width, int height) {
 	}
 }

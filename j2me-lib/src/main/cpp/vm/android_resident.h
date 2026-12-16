@@ -1,5 +1,7 @@
 #pragma once
 
+#include <android/log.h>
+
 static int android_stage_color(nj_gles2 *s, const nj_surface *surf, int x, int y, int w, int h) {
     nj_gfx_blit src = {.pixels = surf->pixels, .stride = surf->stride, .format = surf->format,
                        .sx = x, .sy = y, .width = w, .height = h, .rop = NJ_ROP_SET};
@@ -16,6 +18,33 @@ static int android_depth_clear(const nj_s4 *depth, int stride, int x, int y, int
         for (int j = 0; j < w; ++j) bits |= row[j];
         if (bits) return 0;
     }
+    return 1;
+}
+
+// A uniform seed can be cleared on the GPU instead of uploading a screenful
+// of identical pixels. Check the actual surface: a game may have drawn since clear().
+static int android_solid_clear(nj_gles2 *s, const nj_surface *surf, int x, int y, int w, int h,
+                               const nj_s4 *depth, int stride) {
+    const nj_u1 *base = (const nj_u1 *)surf->pixels + (size_t)y * surf->stride + x * 4;
+    nj_u4 color;
+    memcpy(&color, base, 4);
+    for (int j = 0; j < h; ++j) {
+        const nj_u1 *row = base + (size_t)j * surf->stride;
+        nj_u4 different = 0;
+        for (int i = 0; i < w; ++i) {
+            nj_u4 c;
+            memcpy(&c, row + i * 4, 4);
+            different |= c ^ color;
+        }
+        if (different) return 0;
+    }
+    if (!android_depth_clear(depth, stride, x, y, w, h)) return 0;
+    s->gl.DepthMask(GL_TRUE);
+    s->gl.ClearDepthf(1.f);
+    s->gl.ClearColor(((color >> 16) & 255) / 255.f, ((color >> 8) & 255) / 255.f,
+                     (color & 255) / 255.f, (color >> 24) / 255.f);
+    s->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    s->clears++;
     return 1;
 }
 
@@ -56,6 +85,12 @@ int android_keep(nj_gles2 *s, nj_surface *canvas, nj_u4 *submitted) {
         s->tri_session_surface->format != NJ_PIXFMT_ARGB8888 ||
         s->tri_session_surface->stride != canvas->stride)
         return 0;
+    // Later overlays can extend beyond the packet union. The entire viewport
+    // was seeded, so it is safe to commit it on a subsequent CPU observation.
+    s->tri_session_cx0 = s->tri_session_x;
+    s->tri_session_cy0 = s->tri_session_y;
+    s->tri_session_cx1 = s->tri_session_x + s->tri_session_w;
+    s->tri_session_cy1 = s->tri_session_y + s->tri_session_h;
     s->tri_session_surface = canvas;
     s->tri_session_depth = NULL;
     *submitted = s->tri_session_triangles;
@@ -65,6 +100,34 @@ int android_keep(nj_gles2 *s, nj_surface *canvas, nj_u4 *submitted) {
 int android_covers(nj_gles2 *s, int x, int y, int right, int bottom) {
     return x <= s->tri_session_x && y <= s->tri_session_y && right >= s->tri_session_x + s->tri_session_w &&
            bottom >= s->tri_session_y + s->tri_session_h;
+}
+
+// Cache the actual clipped pixels, never a pointer into the guest heap.
+// Mutable Images and the shared glyph scratch buffer can change between draws.
+static GLuint android_overlay(nj_gles2 *s, int w, int h) {
+    size_t bytes = (size_t)w * h * 4;
+    if (bytes <= 128 * 1024) {
+        for (unsigned i = 0; i < ANDROID_OVERLAYS; ++i) {
+            struct overlay_slot *slot = &s->overlays[i];
+            if (slot->storage.width == w && slot->storage.height == h &&
+                !memcmp(slot->rgba, s->upload, bytes)) {
+                ++s->sprite_hits;
+                return slot->texture;
+            }
+        }
+        struct overlay_slot *slot = &s->overlays[s->next_overlay++ % ANDROID_OVERLAYS];
+        if (!slot->texture) s->gl.GenTextures(1, &slot->texture);
+        if (slot->texture && reserve(&slot->rgba, &slot->capacity, bytes)) {
+            texture(s, slot->texture);
+            if (!texture_upload(s, &slot->storage, w, h, GL_RGBA, s->upload)) return 0;
+            memcpy(slot->rgba, s->upload, bytes);
+            ++s->sprite_uploads;
+            return slot->texture;
+        }
+    }
+    texture(s, s->source);
+    ++s->sprite_uploads;
+    return texture_upload(s, &s->source_storage, w, h, GL_RGBA, s->upload) ? s->source : 0;
 }
 
 // Draw the intersection directly over the M3G colour attachment. When
@@ -85,14 +148,14 @@ int android_sprite(nj_gles2 *s, const nj_gfx *g, const nj_gfx_blit *b) {
     src.rop = NJ_ROP_SET;
     if (!reserve(&s->upload, &s->upload_size, (size_t)w * h * 4) || !stage_blit(s->upload, &src)) return -1;
     frame_neutral(s);
-    texture(s, s->source);
-    if (!texture_upload(s, &s->source_storage, w, h, GL_RGBA, s->upload)) return -1;
+    GLuint overlay = android_overlay(s, w, h);
+    if (!overlay) return -1;
     s->gl.BindFramebuffer(GL_FRAMEBUFFER, s->framebuffer);
     s->gl.Viewport(0, 0, dst.w, dst.h);
     s->gl.Enable(GL_BLEND);
     s->gl.BlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
     s->gl.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    frame_draw(s, &dst, x, y, w, h, s->source, w, h, 0, 0, w, h, 0);
+    frame_draw(s, &dst, x, y, w, h, overlay, w, h, 0, 0, w, h, 0);
     s->gl.Disable(GL_BLEND);
     if (!clean_errors(s)) return -1;
     return x >= 0 && y >= 0 && x + w <= dst.w && y + h <= dst.h;
@@ -115,7 +178,36 @@ int android_fill(nj_gles2 *s, const nj_gfx *g, int x, int y, int w, int h) {
     return x >= 0 && y >= 0 && x + w <= s->tri_session_w && y + h <= s->tri_session_h;
 }
 
-unsigned android_readbacks(nj_gles2 *s) { return s->readbacks; }
+void android_log_frames(nj_gles2 *s, unsigned frames) {
+    __android_log_print(ANDROID_LOG_INFO, "J2meVm",
+                        "GL frames=%u readbacks=%u overlays=%u uploads=%u clears=%u border=%u",
+                        frames, s->readbacks, s->sprite_hits, s->sprite_uploads, s->clears, s->border_bytes);
+}
+
+// Only CPU-owned strips outside the 3D viewport may be uploaded here.
+static int android_strip(nj_gles2 *s, int x, int y, int w, int h, int reuse) {
+    if (!w || !h) return 1;
+    nj_surface *canvas = s->tri_session_surface;
+    size_t row = (size_t)w * 4, pitch = (size_t)canvas->width * 4;
+    const nj_u1 *src = (const nj_u1 *)canvas->pixels + (size_t)y * canvas->stride + x * 4;
+    nj_u1 *last = s->border + y * pitch + x * 4;
+    int first = 0;
+    if (reuse) {
+        while (first < h && !memcmp(last + first * pitch, src + (size_t)first * canvas->stride, row))
+            ++first;
+        if (first == h) return 1;
+        while (h > first + 1 && !memcmp(last + (h - 1) * pitch, src + (size_t)(h - 1) * canvas->stride, row))
+            --h;
+    }
+    size_t bytes = row * (h - first);
+    if (!reserve(&s->upload, &s->upload_size, bytes) ||
+        !android_stage_color(s, canvas, x, y + first, w, h - first)) return 0;
+    s->gl.TexSubImage2D(GL_TEXTURE_2D, 0, x, y + first, w, h - first, GL_RGBA, GL_UNSIGNED_BYTE, s->upload);
+    for (int i = first; i < h; ++i)
+        memcpy(last + i * pitch, src + (size_t)i * canvas->stride, row);
+    s->border_bytes += bytes;
+    return 1;
+}
 
 // The screen is distinct from the writable Canvas. A later paint must not
 // change the last complete LCD, including a snapshot taken between paints.
@@ -125,14 +217,22 @@ GLuint android_compose(nj_gles2 *s, nj_surface *screen) {
     int x = s->tri_session_x, y = s->tri_session_y, w = s->tri_session_w, h = s->tri_session_h;
     int border = w != f->w || h != f->h;
     frame_neutral(s);
-    if (border && (!reserve(&s->upload, &s->upload_size, (size_t)f->w * f->h * 4) ||
-                   !android_stage_color(s, s->tri_session_surface, 0, 0, f->w, f->h)))
-        return 0;
+    int reuse = s->border_w == w && s->border_h == h && s->border_x == x && s->border_y == y;
+    s->border_w = 0;
     texture(s, f->tex);
-    if (!texture_upload(s, &f->storage, f->w, f->h, GL_RGBA, border ? s->upload : NULL) || !frame_bind(s, f))
-        return 0;
+    if (!texture_upload(s, &f->storage, f->w, f->h, GL_RGBA, NULL)) return 0;
+    if (border && (!reserve(&s->border, &s->border_capacity, (size_t)f->w * f->h * 4) ||
+                   !android_strip(s, 0, 0, f->w, y, reuse) ||
+                   !android_strip(s, 0, y + h, f->w, f->h - y - h, reuse) ||
+                   !android_strip(s, 0, y, x, h, reuse) ||
+                   !android_strip(s, x + w, y, f->w - x - w, h, reuse))) return 0;
+    if (!frame_bind(s, f)) return 0;
     frame_draw(s, f, x, y, w, h, s->target, w, h, 0, 0, w, h, 1);
     if (!clean_errors(s)) return 0;
+    s->border_x = x;
+    s->border_y = y;
+    s->border_w = w;
+    s->border_h = h;
     f->stale = 0;
     frame_dirties(f, 0, 0, f->w, f->h);
     return f->tex;
@@ -145,12 +245,13 @@ int android_read_screen(nj_gles2 *s) { return frame_commit(s, &s->frame[0]); }
 int android_glyphs(nj_gles2 *s, nj_gfx *g, const nj_u2 *text, int len, int x, int y, int anchor) {
     int w = g->clip_w, h = g->clip_h, left = g->clip_x, top = g->clip_y;
     if (w <= 0 || h <= 0) return 1;
-    if (g->use_xor || (g->color >> 24) != 255 || !target_ok(g, left, top, w, h) || left < s->tri_session_x ||
-        top < s->tri_session_y || left + w > s->tri_session_x + s->tri_session_w ||
-        top + h > s->tri_session_y + s->tri_session_h)
-        return 0;
+    if (g->use_xor || (g->color >> 24) != 255 || !target_ok(g, left, top, w, h)) return -1;
+    // A full-screen clip can still contain a small label over the viewport.
+    // Let the actual glyph bounds decide which parts need GPU and CPU drawing.
+    if (left >= s->tri_session_x + s->tri_session_w || top >= s->tri_session_y + s->tri_session_h ||
+        left + w <= s->tri_session_x || top + h <= s->tri_session_y) return 0;
     size_t bytes = (size_t)w * h * 4;
-    if (!reserve(&s->depth_readback, &s->depth_readback_size, bytes)) return 0;
+    if (!reserve(&s->depth_readback, &s->depth_readback_size, bytes)) return -1;
     nj_u4 *mask = (nj_u4 *)s->depth_readback;
     memset(mask, 0, bytes);
     nj_surface surface = {
@@ -194,5 +295,5 @@ int android_glyphs(nj_gles2 *s, nj_gfx *g, const nj_u2 *text, int len, int x, in
                      .dy = top + y0};
     glyph.translate_x = glyph.translate_y = 0;
     glyph.surf = g->surf;
-    return android_sprite(s, &glyph, &b) > 0;
+    return android_sprite(s, &glyph, &b);
 }
