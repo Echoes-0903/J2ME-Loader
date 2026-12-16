@@ -47,7 +47,7 @@ final class PrivateMidlet extends MIDlet {
 		long replacement = restore(handle, payload, canvas.pixels, running, canvas.hasPointerEvents());
 		if (replacement == 0) return false;
 		handle = replacement;
-		canvas.glStorage = new Object();
+		canvas.glKeys[0] = canvas.glKeys[1] = 0;
 		if (session.vmUi != null) session.vmUi.refresh(handle, true);
 		restoredFrame = true;
 		canvas.wakeAt = canvas.nextTick = 0;
@@ -69,7 +69,7 @@ final class PrivateMidlet extends MIDlet {
 	public synchronized void startApp() {
 		if (handle == 0) {
 			System.loadLibrary("j2me_vm");
-			canvas.glStorage = new Object();
+			canvas.glKeys[0] = canvas.glKeys[1] = 0;
 			try (FileInputStream input = new FileInputStream(jar)) {
 				FileChannel channel = input.getChannel();
 				ByteBuffer bytes = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
@@ -148,10 +148,10 @@ final class PrivateMidlet extends MIDlet {
 			if (glFrame) {
 				synchronized (PrivateMidlet.this) {
 					if (handle == 0 || restoredFrame) return;
-					int texture = acquireFrame(handle);
+					long frame = acquireFrame(handle);
 					boolean consumed = false;
 					try {
-						consumed = texture != 0 && publishTexture(output, texture);
+						consumed = frame != 0 && publishTexture(output, frame);
 					} catch (NoSuchMethodError legacy) {
 						// API 2 hosts predating the optional GL callback.
 					} finally {
@@ -176,9 +176,16 @@ final class PrivateMidlet extends MIDlet {
 			output.onFrame(target);
 		}
 
-		private boolean publishTexture(ExternalVideoOutput output, int texture) {
+		private boolean publishTexture(ExternalVideoOutput output, long frame) {
+			// The high word changes on reallocation, even for the same GL name.
+			int texture = (int) frame;
+			int slot = glKeys[0] == frame ? 0 : glKeys[1] == frame ? 1 : nextStorage++ & 1;
+			if (glKeys[slot] != frame) {
+				glKeys[slot] = frame;
+				glStorage[slot] = new Object();
+			}
 			try {
-				return output.onGlFrame(texture, getWidth(), getHeight(), glStorage);
+				return output.onGlFrame(texture, getWidth(), getHeight(), glStorage[slot]);
 			} catch (NoSuchMethodError legacy) {
 				return output.onGlFrame(texture, getWidth(), getHeight());
 			}
@@ -188,7 +195,9 @@ final class PrivateMidlet extends MIDlet {
 		private final ByteBuffer pixels = ByteBuffer.allocateDirect(getWidth() * getHeight() * 4)
 				.order(ByteOrder.nativeOrder());
 		private boolean glFrame;
-		private Object glStorage;
+		private final long[] glKeys = new long[2];
+		private final Object[] glStorage = new Object[2];
+		private int nextStorage;
 		private boolean direct = true;
 		private int[] colors;
 
@@ -267,7 +276,7 @@ final class PrivateMidlet extends MIDlet {
 	private static native long open(ByteBuffer jar, String name, int width, int height, boolean touch, boolean jit, boolean gpu, String fsDir);
 	private static native boolean lifecycle(long handle, boolean pause);
 	private static native void close(long handle);
-	private static native int acquireFrame(long handle);
+	private static native long acquireFrame(long handle);
 	private static native void releaseFrame(long handle, ByteBuffer pixels, boolean consumed);
 	private static native int frame(long handle, ByteBuffer pixels, boolean touch);
 	private static native void input(long handle, int phase, int key, int x, int y);

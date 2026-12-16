@@ -291,9 +291,14 @@ static int nj_midp_pointer_inner(nj_vm *vm, int x, int y, int kind);]=]
 # bind invalidates it. Only intermediate lists need a second pass to export Z.
 file(READ "${nano}/src/port/gles2/nj_gfx_triangles_gles2.inc" triangles)
 adapt_builtin(port/gles2/nj_gfx_gles2
+    "typedef struct texture_storage {" "typedef struct texture_storage { unsigned serial; int opaque;"
+    "    storage->width = w; storage->height = h; storage->format = format;"
+    [=[    if (!reuse) storage->serial = ++s->serial;
+    storage->width = w; storage->height = h; storage->format = format;]=]
     "struct nj_gles2 {" [=[#define ANDROID_OVERLAYS 8
 struct nj_gles2 {
-    int discard_depth;
+    int discard_depth, opaque;
+    unsigned serial, swaps, copies;
     unsigned readbacks, sprite_hits, sprite_uploads, clears, border_bytes;
     struct overlay_slot {
         GLuint texture;
@@ -373,7 +378,26 @@ static int triangles_run(]=]
         nj_u1 *last = t->texels + offset;
         offset += bytes;
         if (matches && !memcmp(last, v->pixels, bytes)) continue;
-        memcpy(last, v->pixels, bytes);]=]
+        memcpy(last, v->pixels, bytes);
+        // Only changed RGBA slots need their alpha checked.
+        t->slot_storage[i].opaque = 1;
+        if (v->bpp == 4) {
+            for (size_t k = 3; k < bytes; k += 4) {
+                if (last[k] == 255) continue;
+                t->slot_storage[i].opaque = 0;
+                break;
+            }
+        }]=]
+    # A replace blend can make the LCD translucent. Keep the original
+    # force-opaque copy when we cannot prove the attachment is opaque.
+    "            out->color[3]=(GLfloat)(v->color>>24)/255.0f;"
+    [=[            if ((v->color >> 24) != 255) s->opaque = 0;
+            out->color[3]=(GLfloat)(v->color>>24)/255.0f;]=]
+    "                triangle_material(s,m,m->texture?t->textures[indices[flat]]:0,pass);"
+    [=[                if (s->opaque && m->alpha_write && m->blend == 68 && m->alpha_threshold < 255 &&
+                    m->texture && m->texture_function != 226 && !t->slot_storage[indices[flat]].opaque)
+                    s->opaque = 0;
+                triangle_material(s,m,m->texture?t->textures[indices[flat]]:0,pass);]=]
     "    *nviews=n;return clean_errors(s);" [=[    *nviews=n;
     t->texels_valid = clean_errors(s);
     return t->texels_valid;]=]
@@ -390,7 +414,8 @@ static int triangles_run(]=]
             nj_u4 c=nj_surface_get(surf,x0+(int)j,y0+(int)i);]=]
     "    for(i=0;i<(nj_u4)h;++i)for(j=0;j<(nj_u4)w;++j) {
         nj_u4 c=nj_surface_get(surf,x+(int)j,y+(int)i);"
-    [=[    if (surf->format == NJ_PIXFMT_ARGB8888) {
+    [=[    s->opaque = 0;
+    if (surf->format == NJ_PIXFMT_ARGB8888) {
         if (s->discard_depth && android_solid_clear(s, surf, x, y, w, h, depth, stride))
             return clean_errors(s) && current(s);
         if (!android_stage_color(s, surf, x, y, w, h)) return 0;

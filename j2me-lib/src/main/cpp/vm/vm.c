@@ -288,10 +288,11 @@ Java_javax_microedition_shell_PrivateMidlet_frame(JNIEnv *env, jclass cls, jlong
     return (idle_ms(vm) << 2) | (changed ? 1 : 2);
 }
 
-JNIEXPORT jint JNICALL
+JNIEXPORT jlong JNICALL
 Java_javax_microedition_shell_PrivateMidlet_acquireFrame(JNIEnv *env, jclass cls, jlong handle) {
     M3gGpu *g = ((Runtime *)handle)->gpu;
-    return g && g->texture && bind_gpu(g) ? (jint)g->texture : 0;
+    if (!g || !g->texture || !bind_gpu(g)) return 0;
+    return (jlong)(((uint64_t)android_screen_serial(g->backend) << 32) | g->texture);
 }
 
 JNIEXPORT void JNICALL

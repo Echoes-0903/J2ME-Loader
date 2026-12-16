@@ -11,7 +11,7 @@ typedef struct M3gGpu {
     nj_gles2 *backend;
     nj_surface canvas;
     unsigned texture, frames;
-    int kept, changed, presented, delivered, cpu_only, failed;
+    int kept, promoted, changed, presented, delivered, cpu_only, failed;
 } M3gGpu;
 
 void android_log_frames(nj_gles2 *s, unsigned frames);
@@ -103,7 +103,8 @@ int android_keep(nj_gles2 *, nj_surface *, nj_u4 *);
 int android_covers(nj_gles2 *, int, int, int, int);
 int android_fill(nj_gles2 *, const nj_gfx *, int, int, int, int);
 int android_sprite(nj_gles2 *, const nj_gfx *, const nj_gfx_blit *);
-unsigned android_compose(nj_gles2 *, nj_surface *);
+unsigned android_compose(nj_gles2 *, nj_surface *, int *);
+unsigned android_screen_serial(nj_gles2 *);
 int android_read_screen(nj_gles2 *);
 
 static int bind_gpu(M3gGpu *g) {
@@ -119,7 +120,19 @@ void android_observe(nj_vm *vm) {
     if (!rt->gpu_canvas) return;
     M3gGpu *g = rt->gpu;
     nj_u4 count;
-    if (!bind_gpu(g) || nj_gles2_triangles_end(g->backend, &count) != NJ_GFX_ACCEL_DONE) g->failed = 1;
+    if (!bind_gpu(g)) {
+        g->failed = 1;
+    } else if (g->promoted) {
+        // One readback suffices while both surfaces still share this image.
+        nj_gles2_triangles_abort(g->backend);
+        if (!android_read_screen(g->backend)) g->failed = 1;
+        else for (int y = 0; y < vm->screen.height; ++y)
+            memcpy((nj_u1 *)g->canvas.pixels + (size_t)y * g->canvas.stride,
+                   (const nj_u1 *)vm->screen.pixels + (size_t)y * vm->screen.stride,
+                   (size_t)vm->screen.width * 4);
+    } else if (nj_gles2_triangles_end(g->backend, &count) != NJ_GFX_ACCEL_DONE) {
+        g->failed = 1;
+    }
     rt->gpu_canvas = NULL;
     if (!rt->rendering) detach_gpu(g);
 }
@@ -138,6 +151,7 @@ void android_clear(nj_vm *vm, nj_surface *surf, int x, int y, int right, int bot
 static int keep_canvas(void *ud, nj_u4 *submitted) {
     M3gGpu *g = android_owner(ud);
     if (android_keep(g->backend, &g->canvas, submitted)) {
+        g->promoted = 0;
         g->kept = g->changed = 1;
         return NJ_GFX_ACCEL_DONE;
     }
@@ -164,7 +178,8 @@ static int canvas_fill(void *ud, const nj_gfx *gfx, int x, int y, int w, int h) 
 void android_accelerate(nj_vm *vm, nj_gfx *gfx) {
     static const nj_gfx_accel accel = {NJ_GFX_ACCEL_VERSION, canvas_fill, sprite};
     Runtime *rt = vm->port->ud;
-    if (rt->rendering && gfx->surf->pixels == rt->gpu->canvas.pixels && bind_gpu(rt->gpu))
+    // Drawing after a swap must not overwrite the completed LCD.
+    if (rt->rendering && !rt->gpu->promoted && gfx->surf->pixels == rt->gpu->canvas.pixels && bind_gpu(rt->gpu))
         nj_gfx_set_accel(gfx, &accel, rt);
     else
         android_observe(vm);
@@ -193,6 +208,7 @@ static void read_screen(M3gGpu *g) {
 void android_cpu_screen(nj_vm *vm) {
     Runtime *rt = vm->port->ud;
     if (!rt->gpu) return;
+    if (rt->gpu->promoted) android_observe(vm);
     read_screen(rt->gpu);
     if (!rt->rendering) detach_gpu(rt->gpu);
 }
@@ -204,7 +220,7 @@ int android_present(nj_vm *vm, int video) {
     if (rt->rendering && rt->gpu_canvas && !video && rt->gpu_canvas == android_canvas(vm)) {
         if (!g->changed && g->texture) return 1;
         if (bind_gpu(g)) {
-            unsigned texture = android_compose(g->backend, &vm->screen);
+            unsigned texture = android_compose(g->backend, &vm->screen, &g->promoted);
             if (texture) {
                 g->texture = texture;
                 g->changed = 0;

@@ -44,6 +44,7 @@ static int android_solid_clear(nj_gles2 *s, const nj_surface *surf, int x, int y
     s->gl.ClearColor(((color >> 16) & 255) / 255.f, ((color >> 8) & 255) / 255.f,
                      (color & 255) / 255.f, (color >> 24) / 255.f);
     s->gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    s->opaque = (color >> 24) == 255;
     s->clears++;
     return 1;
 }
@@ -180,8 +181,9 @@ int android_fill(nj_gles2 *s, const nj_gfx *g, int x, int y, int w, int h) {
 
 void android_log_frames(nj_gles2 *s, unsigned frames) {
     __android_log_print(ANDROID_LOG_INFO, "J2meVm",
-                        "GL frames=%u readbacks=%u overlays=%u uploads=%u clears=%u border=%u",
-                        frames, s->readbacks, s->sprite_hits, s->sprite_uploads, s->clears, s->border_bytes);
+                        "GL frames=%u readbacks=%u overlays=%u uploads=%u clears=%u border=%u swaps=%u copies=%u",
+                        frames, s->readbacks, s->sprite_hits, s->sprite_uploads, s->clears, s->border_bytes,
+                        s->swaps, s->copies);
 }
 
 // Only CPU-owned strips outside the 3D viewport may be uploaded here.
@@ -211,14 +213,29 @@ static int android_strip(nj_gles2 *s, int x, int y, int w, int h, int reuse) {
 
 // The screen is distinct from the writable Canvas. A later paint must not
 // change the last complete LCD, including a snapshot taken between paints.
-GLuint android_compose(nj_gles2 *s, nj_surface *screen) {
+GLuint android_compose(nj_gles2 *s, nj_surface *screen, int *promoted) {
     struct frame_slot *f = frame_get(s, screen);
     if (!f) return 0;
     int x = s->tri_session_x, y = s->tri_session_y, w = s->tri_session_w, h = s->tri_session_h;
     int border = w != f->w || h != f->h;
-    frame_neutral(s);
     int reuse = s->border_w == w && s->border_h == h && s->border_x == x && s->border_y == y;
     s->border_w = 0;
+    if (!border && !x && !y && s->opaque) {
+        // Keep the session FBO attached for Canvas observation. prepare()
+        // will attach the old LCD texture before the next writable session.
+        GLuint next = f->tex;
+        texture_storage storage = f->storage;
+        f->tex = s->target;
+        f->storage = s->target_storage;
+        s->target = next;
+        s->target_storage = storage;
+        *promoted = 1;
+        s->swaps++;
+        f->stale = 0;
+        frame_dirties(f, 0, 0, w, h);
+        return f->tex;
+    }
+    frame_neutral(s);
     texture(s, f->tex);
     if (!texture_upload(s, &f->storage, f->w, f->h, GL_RGBA, NULL)) return 0;
     if (border && (!reserve(&s->border, &s->border_capacity, (size_t)f->w * f->h * 4) ||
@@ -229,6 +246,7 @@ GLuint android_compose(nj_gles2 *s, nj_surface *screen) {
     if (!frame_bind(s, f)) return 0;
     frame_draw(s, f, x, y, w, h, s->target, w, h, 0, 0, w, h, 1);
     if (!clean_errors(s)) return 0;
+    s->copies++;
     s->border_x = x;
     s->border_y = y;
     s->border_w = w;
@@ -237,6 +255,8 @@ GLuint android_compose(nj_gles2 *s, nj_surface *screen) {
     frame_dirties(f, 0, 0, f->w, f->h);
     return f->tex;
 }
+
+unsigned android_screen_serial(nj_gles2 *s) { return s->frame[0].storage.serial; }
 
 int android_read_screen(nj_gles2 *s) { return frame_commit(s, &s->frame[0]); }
 
