@@ -826,9 +826,10 @@ void nj_mascot_raster_triangle(nj_surface *dst,]=]
         subpixel = 1;
     }
 #if NJ_MASCOT_RASTER_SPANS
-    // The opaque palette path only interpolates UVs. Keep the edge
-    // rounding and left-clip adjustment identical to the generic walk.
-    if (mode == MR_MODE_TEX_RAW_PUT
+    // Keep ARGB palette spans on a fixed four-byte stride. The lit paths
+    // share the original shade and colour-key rules with the generic walk.
+    if ((mode == MR_MODE_TEX_RAW_PUT || (fmt == NJ_PIXFMT_ARGB8888 &&
+         (mode == MR_MODE_TEX_SMOOTH_PUT || mode == MR_MODE_TEX_FLAT_PUT)))
 #if MR_ACCEL_COLLECT
         && !st->coverage
 #endif
@@ -842,13 +843,23 @@ void nj_mascot_raster_triangle(nj_surface *dst,]=]
                 nj_s4 t = MR_FP_ONE - (nj_s4)(x & (MR_FP_ONE - 1));
                 nj_s4 uu = (nj_s4)u + (nj_s4)(((nj_s8)du * t) >> MR_FP) + du * (start - left);
                 nj_s4 vv = (nj_s4)v + (nj_s4)(((nj_s8)dv * t) >> MR_FP) + dv * (start - left);
-                mr_span_tex_raw4(base + (nj_s8)y * stride + (nj_s8)start * 4,
-                                 right - start, uu, vv, du, dv, t_raster, t_palette, t_wbit, t_mask);
+                nj_u1 *row = base + (nj_s8)y * stride + (nj_s8)start * 4;
+                if (mode == MR_MODE_TEX_RAW_PUT) {
+                    mr_span_tex_raw4(row, right - start, uu, vv, du, dv, t_raster, t_palette, t_wbit, t_mask);
+                } else if (mode == MR_MODE_TEX_SMOOTH_PUT) {
+                    nj_s4 ss = (nj_s4)s + (nj_s4)(((nj_s8)ds * t) >> MR_FP) + ds * (start - left);
+                    mr_span_tex_smooth_put(row, start, right, uu, vv, ss, du, dv, ds,
+                            t_raster, t_palette, t_wbit, t_mask, key_idx, flat_level, blend, NJ_PIXFMT_ARGB8888, 4);
+                } else {
+                    mr_span_tex_flat_put(row, start, right, uu, vv, 0, du, dv, 0,
+                            t_raster, t_palette, t_wbit, t_mask, key_idx, flat_level, blend, NJ_PIXFMT_ARGB8888, 4);
+                }
             }
             x += dx;
             x2 += dx2;
             u += du_row;
             v += dv_row;
+            if (smooth) s += ds_row;
         }
         return;
     }
@@ -1126,6 +1137,19 @@ static void nj_gc_mark_object(nj_vm *vm, nj_object *o);]=]
 # Restrict LCDUI's temporary text mask to the actual font rows, including
 # fallback glyphs and underlines. Reuse the same baseline as nj_gfx_draw_text.
 adapt_builtin(gfx/nj_text
+    "    if (gl->coverage) {" [=[    // Paint whole bitmap cells directly. Keep clipping, mirroring,
+    // provider-supplied coverage and special drawing modes on the generic path.
+    if (gl->coverage != 1 && g->surf && g->surf->format == NJ_PIXFMT_ARGB8888 &&
+        !g->mirror && !g->use_xor && !g->fill_rect && !g->accel && (g->color >> 24) == 255) {
+        int left = nj_gfx_dev_x(g, pen_x), first = nj_gfx_dev_y(g, top);
+        if (left >= g->clip_x && first >= g->clip_y &&
+            left <= g->clip_x + g->clip_w - gl->w && first <= g->clip_y + g->clip_h - gl->h) {
+            extern void android_bitmap_cell(nj_gfx *, int, int, const nj_u1 *, int, int, int);
+            android_bitmap_cell(g, left, first, gl->bits, gl->w, gl->h, gl->coverage);
+            return;
+        }
+    }
+    if (gl->coverage) {]=]
     "void nj_gfx_draw_text(nj_gfx *g,"
     [=[static int android_baseline(const nj_font *f, int y, int vert)
 {
@@ -1168,6 +1192,21 @@ void nj_gfx_draw_text(nj_gfx *g,]=]
 
 adapt_builtin(gfx/nj_gfx
     "#define NJ_GFX_BLIT_GROUP 8" [=[#include "android_blit.h"
+
+void android_bitmap_cell(nj_gfx *g, int left, int top, const nj_u1 *bits, int w, int h, int coverage)
+{
+    int pitch = coverage == 2 ? (w + 3) / 4 : (w + 7) / 8;
+    nj_u4 rgb = g->color & 0xffffffu;
+    for (int y = 0; y < h; ++y, bits += pitch) {
+        nj_u1 *dst = (nj_u1 *)g->surf->pixels + (nj_size)(top+y)*g->surf->stride + left*4;
+        for (int x = 0; x < w; ++x) {
+            unsigned a = coverage == 2 ? ((bits[x >> 2] >> (6 - (x & 3)*2)) & 3u) * 85
+                                       : ((bits[x >> 3] >> (7 - (x & 7))) & 1u) * 255;
+            if (a) nj_paint_argb_pixel(dst + x*4, rgb | (a << 24));
+        }
+    }
+}
+
 #define NJ_GFX_BLIT_GROUP 8]=]
     "            nj_u4 probe[NJ_GFX_BLIT_GROUP];"
     [=[            if (!opaque && n >= 4 && image_height > 0 &&

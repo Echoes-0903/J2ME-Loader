@@ -122,7 +122,7 @@ static void detach_gpu(M3gGpu *g) {
     if (g && m3g_current(g)) eglMakeCurrent(g->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }
 
-int android_panel(nj_gles2 *, const nj_surface *);
+int android_panel(nj_gles2 *, nj_surface *);
 
 static void flush_panel(M3gGpu *g) {
     if (!g->panel_active) return;
@@ -217,7 +217,7 @@ static int canvas_fill(void *ud, const nj_gfx *gfx, int x, int y, int w, int h) 
     if (!g->panel_active && rt->mascot.last_flush && !gfx->use_xor && (gfx->color >> 24) == 255 &&
         w >= g->canvas.width / 2 && h >= g->canvas.height / 2) {
         size_t bytes = (size_t)g->canvas.width * g->canvas.height * 4;
-        if (g->panel.width != g->canvas.width || g->panel.height != g->canvas.height) {
+        if (!g->panel.pixels || g->panel.width != g->canvas.width || g->panel.height != g->canvas.height) {
             free(g->panel.pixels);
             g->panel = g->canvas;
             g->panel.stride = g->canvas.width * 4;

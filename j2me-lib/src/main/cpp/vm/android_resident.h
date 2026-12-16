@@ -152,7 +152,7 @@ int android_covers(nj_gles2 *s, int x, int y, int right, int bottom) {
 
 // Cache the actual clipped pixels, never a pointer into the guest heap.
 // Mutable Images and the shared glyph scratch buffer can change between draws.
-static GLuint android_overlay(nj_gles2 *s, int w, int h, const nj_surface *panel) {
+static GLuint android_overlay(nj_gles2 *s, int w, int h, nj_surface *panel) {
     // Panel slots retain Android BGRA bytes; sprite slots use staged RGBA.
     const void *pixels = panel ? panel->pixels : s->upload;
     size_t bytes = (size_t)w * h * 4;
@@ -170,7 +170,7 @@ static GLuint android_overlay(nj_gles2 *s, int w, int h, const nj_surface *panel
         }
         struct overlay_slot *slot = &s->overlays[panel ? first : s->next_overlay++ % end];
         if (!slot->texture) s->gl.GenTextures(1, &slot->texture);
-        if (slot->texture && reserve(&slot->rgba, &slot->capacity, bytes)) {
+        if (slot->texture && (panel || reserve(&slot->rgba, &slot->capacity, bytes))) {
             texture(s, slot->texture);
             if (panel) {
                 // The dedicated panel texture receives Android BGRA bytes.
@@ -178,7 +178,20 @@ static GLuint android_overlay(nj_gles2 *s, int w, int h, const nj_surface *panel
                 s->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
             }
             if (!texture_upload(s, &slot->storage, w, h, GL_RGBA, pixels)) return 0;
-            memcpy(slot->rgba, pixels, bytes);
+            if (panel) {
+                // Keep the uploaded pixels for comparison. Reuse the previous
+                // panel as scratch rather than copying the entire Canvas.
+                void *scratch = slot->rgba;
+                if (slot->capacity < bytes) {
+                    free(scratch);
+                    scratch = NULL;
+                }
+                slot->rgba = panel->pixels;
+                slot->capacity = bytes;
+                panel->pixels = scratch;
+            } else {
+                memcpy(slot->rgba, pixels, bytes);
+            }
             ++s->sprite_uploads;
             return slot->texture;
         }
@@ -192,7 +205,7 @@ static GLuint android_overlay(nj_gles2 *s, int w, int h, const nj_surface *panel
     return texture_upload(s, &s->source_storage, w, h, GL_RGBA, s->upload) ? s->source : 0;
 }
 
-static int draw_overlay(nj_gles2 *s, int x, int y, int w, int h, const nj_surface *panel) {
+static int draw_overlay(nj_gles2 *s, int x, int y, int w, int h, nj_surface *panel) {
     struct frame_slot dst = {.w = s->tri_session_w, .h = s->tri_session_h};
     frame_neutral(s);
     GLuint overlay = android_overlay(s, w, h, panel);
@@ -210,7 +223,7 @@ static int draw_overlay(nj_gles2 *s, int x, int y, int w, int h, const nj_surfac
 }
 
 // LCDUI source-over on transparent black produces premultiplied pixels.
-int android_panel(nj_gles2 *s, const nj_surface *panel) {
+int android_panel(nj_gles2 *s, nj_surface *panel) {
     return draw_overlay(s, 0, 0, panel->width, panel->height, panel) > 0;
 }
 
