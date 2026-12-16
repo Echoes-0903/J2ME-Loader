@@ -6,6 +6,7 @@ import android.util.LongSparseArray;
 
 import java.util.ArrayList;
 
+import javax.microedition.lcdui.Alert;
 import javax.microedition.lcdui.Command;
 
 /** Read and dispatch only on the MIDP event queue, with the guest locked. */
@@ -172,8 +173,14 @@ final class VmLcdUi {
 	}
 
 	private void command(long id, String label, String full, int type, int priority, boolean primary) {
-		commands.add(new LcdUiState.Command(id, label, full, type, priority, primary));
-		if (primary || type == Command.BACK || type == Command.CANCEL) dismissCommand = id;
+		// Only item commands have an owner in the upper 32 bits.
+		boolean dismiss = primary && (id >>> 32) == 0;
+		if (dismiss) label = Alert.DISMISS_COMMAND.getAndroidLabel();
+		else if (label == null || label.isEmpty()) label = new Command("", type, priority).getAndroidLabel();
+		commands.add(new LcdUiState.Command(id, label, full, type, priority, primary && !dismiss));
+		if (dismissCommand == 0 && (dismiss || type == Command.BACK || type == Command.CANCEL)) {
+			dismissCommand = id;
+		}
 	}
 
 	private static native long current(long handle);

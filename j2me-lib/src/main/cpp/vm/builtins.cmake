@@ -35,7 +35,6 @@ adapt_builtin(core/nj_lib_system
         return NJ_ERR;
     }]=] "")
 
-# IMPLICIT lists may override SELECT_COMMAND via setSelectCommand.
 adapt_builtin(midp/nj_lib_lcdui
     # A Canvas driving paint via serviceRepaints may publish transient layers.
     # Keep explicit requests from key/pointer callbacks, but do not synthesize
@@ -138,19 +137,48 @@ NJFN(g_drawRGB)"
     # Use the Item field for constructors, setLabel, and both renderers.
     [=[NJ_C_GAUGE, "gaLabel", D_STR]=] [=[NJ_C_ITEM, "itLabel", D_STR]=]
     [=[NJ_C_TEXTFIELD, "tfLabel", D_STR]=] [=[NJ_C_ITEM, "itLabel", D_STR]=]
+    # Like ART List.setSelectCommand, register explicit selections as screen
+    # commands. The implicit default alone does not create a toolbar button.
+    [=[    if (!c) {
+        return nj_throw(vm, "java/lang/NullPointerException", "command is null");
+    }
+    if (fget(vm, self, NJ_C_LIST, "lsType", D_INT) != NJ_CHOICE_IMPLICIT) {
+        return nj_throw(vm, "java/lang/IllegalStateException",
+                        "only an IMPLICIT List has a select command");
+    }]=]
+    [=[    nj_ref fallback = rgets(vm, NJ_C_LIST, "SELECT_COMMAND", D_CMD);
+    nj_ref old = rget(vm, self, NJ_C_LIST, "lsSelect", D_CMD);
+    if (old && old != fallback) {
+        nj_value remove[2];
+        remove[0].r = self;
+        remove[1].r = old;
+        if (d_removeCommand(vm, th, remove + 1, ret) != NJ_OK) return NJ_ERR;
+    }
+    if (!c) {
+        rput(vm, self, NJ_C_LIST, "lsSelect", D_CMD, fallback);
+        return NJ_OK;
+    }]=]
+    [=[    rput(vm, self, NJ_C_LIST, "lsSelect", D_CMD, c);
+    return NJ_OK;]=]
+    [=[    rput(vm, self, NJ_C_LIST, "lsSelect", D_CMD, c);
+    return d_addCommand(vm, th, args, ret);]=]
     [=[nj_ref sel = rgets(vm, NJ_C_LIST, "SELECT_COMMAND", D_CMD);]=]
-    [=[nj_ref sel = rget(vm, d, NJ_C_LIST, "lsSelect", D_CMD);]=]
+    [=[if (fget(vm, d, NJ_C_LIST, "lsType", D_INT) != NJ_CHOICE_IMPLICIT) return 0;
+        nj_ref sel = rget(vm, d, NJ_C_LIST, "lsSelect", D_CMD);]=]
 
     # Put the implicit action and the default Alert dismiss command on the
     # same soft-key bar used for both keyboard and pointer dispatch.
     [=[    *left = *right = NULL;
     if (!arr) {]=]
     [=[    *left = *right = NULL;
-    if (isa(vm, displayable, NJ_C_LIST))
+    if (isa(vm, displayable, NJ_C_LIST) &&
+        fget(vm, displayable, NJ_C_LIST, "lsType", D_INT) == NJ_CHOICE_IMPLICIT)
         *left = rget(vm, displayable, NJ_C_LIST, "lsSelect", D_CMD);
     if (!arr && isa(vm, displayable, NJ_C_ALERT))
         *left = rgets(vm, NJ_C_ALERT, "DISMISS_COMMAND", D_CMD);
     if (!arr) {]=]
+    "        if (!c) { continue; }"
+    "        if (!c || c == *left) { continue; }"
     [=[    *left = best[0] ? best[0] : best[1];]=]
     [=[    if (*left) {
         *right = best[1] ? best[1] : best[0];
@@ -217,12 +245,14 @@ static void list_render(nj_vm *vm, nj_gfx *g, nj_ref list, ui_frame *uf)]=]
     [=[    if (isa(vm, displayable, NJ_C_ITEM))
         rput(vm, displayable, NJ_C_ITEM, "itCommands", D_VECTOR, v);
     else rput(vm, displayable, NJ_C_DISPLAYABLE, F_D_COMMANDS, D_VECTOR, v);]=]
+    "    v = cmd_vector_for(vm, self);"
+    [=[    int count = cmd_count(vm, self);
+    for (int i = 0; i < count; ++i)
+        if (cmd_at(vm, self, i) == c) return NJ_OK;
+    v = cmd_vector_for(vm, self);]=]
     [=[    fput(vm, self, NJ_C_ITEM, "itCmdType", D_INT, t);
     return NJ_OK;]=]
     [=[    fput(vm, self, NJ_C_ITEM, "itCmdType", D_INT, t);
-    int count = cmd_count(vm, self);
-    for (int i = 0; i < count; ++i)
-        if (cmd_at(vm, self, i) == c) return NJ_OK;
     return d_addCommand(vm, th, args, ret);]=]
     [=[    rput(vm, self, NJ_C_ITEM, "itDefaultCmd", D_CMD, c);
     return NJ_OK;]=]
