@@ -24,6 +24,12 @@ endfunction()
 adapt_builtin(core/nj_builtins
     [=[if (c && c->state < NJ_CLASS_LINKED) {]=]
     [=[if (c && c->state < NJ_CLASS_LINKED && strncmp(c->name, "javax/microedition/m3g/", sizeof("javax/microedition/m3g/") - 1) != 0) {]=])
+# Sprint's System is a link-only stub with no carrier services on Android.
+# Preserve direct bytecode links without advertising it in Class.forName.
+adapt_builtin(core/nj_lib_object
+    "    c = nj_class_lookup(vm, buf);"
+    [=[    c = nj_class_lookup(vm, buf);
+    if (c && !c->data && strcmp(c->name, "com/sprintpcs/util/System") == 0) c = NULL;]=])
 adapt_builtin(core/nj_lib_system
     [=[    if (nj_m3g_late_init(vm) != NJ_OK) {
         return NJ_ERR;
@@ -31,6 +37,12 @@ adapt_builtin(core/nj_lib_system
 
 # IMPLICIT lists may override SELECT_COMMAND via setSelectCommand.
 adapt_builtin(midp/nj_lib_lcdui
+    # A Canvas driving paint via serviceRepaints may publish transient layers.
+    # Keep explicit requests from key/pointer callbacks, but do not synthesize
+    # an extra paint between two application frames.
+    "((vm->app_painted & 2u) && isa(vm, d, NJ_C_GAMECANVAS))"
+    "(((vm->app_painted & 1u) && isa(vm, d, NJ_C_CANVAS)) ||
+          ((vm->app_painted & 2u) && isa(vm, d, NJ_C_GAMECANVAS)))"
     [=[#include "nj_midp.h"]=] [=[#include "nj_midp.h"
 #include "android_canvas.h"]=]
     "void nj_midp_present(nj_vm *vm)" [=[nj_ref android_canvas(nj_vm *vm) {
@@ -1098,6 +1110,10 @@ NJFN(thread_sleep)]=]
     [=[    return interrupt_thread(vm, NJ_THIS(args));]=])
 
 adapt_builtin(core/nj_thread
+    # A -> B -> A reuses A's existing slot. Exiting the inner A only
+    # decrements recursion and does not release the outer monitor.
+    "if ((int)t->nmonitors - 1 != i) {"
+    "if (t->mon_depth[i] == 1u && (int)t->nmonitors - 1 != i) {"
     "nj_status nj_frame_push("
     "__attribute__((always_inline)) nj_status nj_frame_push("
     # A TimerTask that slept across frames ends with a zero-delay yield.

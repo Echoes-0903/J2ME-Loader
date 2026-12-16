@@ -28,6 +28,8 @@ target_include_directories(j2me_vm PRIVATE "${nano}/src/port/gles2")
 target_compile_features(j2me_vm PRIVATE cxx_std_20)
 target_include_directories(j2me_vm PRIVATE "${oaknut_SOURCE_DIR}/include" "${lz4_SOURCE_DIR}/lib" "${CMAKE_CURRENT_SOURCE_DIR}" "${nano}/include" "${nano}/src/core" "${nano}/src/midp" "${nano}/src/gfx")
 target_compile_definitions(j2me_vm PRIVATE NJ_PIXFMT=2 NJ_ENABLE_JIT=1 NJ_ENABLE_JPEG=1
+    # Built-ins, game classes and lazily resolved array types share the table.
+    NJ_MAX_CLASSES=1024
     # Keep active game methods and their compiled blocks resident across frames.
     NJ_JIT_MAX_BLOCK_INSNS=128 NJ_JIT_MAX_FAULTS=16
     NJ_JIT_CACHE_ENTRIES=512 NJ_JIT_CACHE_WAYS=4
