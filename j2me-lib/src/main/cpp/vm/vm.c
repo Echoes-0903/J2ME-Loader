@@ -446,6 +446,7 @@ Java_javax_microedition_shell_PrivateMidlet_restore(JNIEnv *env, jclass cls, jlo
     // Loading replaces class metadata, including any fields used during bootstrap.
     next->vector_data = next->vector_count = NULL;
     next->affine_class = NULL;
+    memset(next->mesh_fields, 0, sizeof(next->mesh_fields));
     int ok = blob && LZ4_decompress_safe(packed + frame, (char *)blob, size - frame, raw) == (int)raw
              && nj_vm_load_mem(vm, blob, raw) == NJ_OK;
     free(blob);

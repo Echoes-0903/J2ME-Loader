@@ -446,6 +446,43 @@ static int triangles_run(]=]
 
 
 adapt_builtin(midp/nj_lib_m3g
+    # jr_setup asks for the same declared fields on every mesh. Give
+    # each literal lookup its own VM-local slot, never cache guest values.
+    "static int jr_setup(nj_vm *vm,"
+    [=[static inline nj_field *android_mesh_field(nj_vm *vm, const char *cls,
+                                            const char *name, const char *desc, unsigned i)
+{
+    Runtime *rt = vm->port->ud;
+    if (!rt->mesh_fields[i]) rt->mesh_fields[i] = m3g_fof(vm, cls, name, desc);
+    return rt->mesh_fields[i];
+}
+enum { android_mesh_base = __COUNTER__ + 1 };
+#define m3g_fof(vm, cls, name, desc) android_mesh_field(vm, "" cls, "" name, "" desc, __COUNTER__ - android_mesh_base)
+static int jr_setup(nj_vm *vm,]=]
+    "static void jr_draw_walk(m3g_jr *r)"
+    [=[#undef m3g_fof
+_Static_assert(__COUNTER__ - android_mesh_base <= sizeof(((Runtime *)0)->mesh_fields) / sizeof(nj_field *),
+               "Too many mesh field sites");
+static void jr_draw_walk(m3g_jr *r)]=]
+    # The collector owns its writable commands until append succeeds.
+    # Reserve all texture storage before patching any command for replay.
+    "c->capacity ? c->capacity * 2u : 128u"
+    "c->capacity ? c->capacity * 2u : (r->icount > 96 ? 128u : 16u)"
+    "m3g_journal_append(m3g_jr *r, const nj_gfx_triangles *p)"
+    "m3g_journal_append(m3g_jr *r, const nj_gfx_triangles *p, nj_gfx_triangle_cmd *copy)"
+    "m3g_journal_append(r, p);" "m3g_journal_append(r, p, copy);"
+    "    nj_gfx_triangle_cmd *copy;
+    nj_u4 i, k, new_tex = 0;" "    nj_u4 i, k, new_tex = 0;"
+    [=[    copy = (nj_gfx_triangle_cmd *)nj_host_alloc(
+        vm, (nj_size)p->count * sizeof(*copy));
+    if (!copy) return 0;
+    memset(copy, 0, (nj_size)p->count * sizeof(*copy));
+    memcpy(copy, p->triangles, (nj_size)p->count * sizeof(*copy));]=] ""
+    "m3g_journal_append(r, &packet)" "m3g_journal_append(r, &packet, c.triangles)"
+    [=[                    /* The journal copied the commands; release the collector's
+                     * array or every queued batch leaks one command block. */
+                    nj_host_free(r->vm, c.triangles);]=]
+    "                    /* Command storage now belongs to the journal. */"
     [=[#include "nj_midp.h"]=] [=[#include "nj_midp.h"
 #include "android_canvas.h"]=]
     "    m3g_flush_dbg_count(why," [=[    if (why == NJ_M3G_FLUSH_GFX || why == NJ_M3G_FLUSH_READBACK ||
@@ -714,6 +751,19 @@ adapt_builtin(midp/nj_mascot_raster
 file(READ "${nano}/src/midp/nj_mascot_scene.inc" mascot_scene)
 file(READ "${nano}/src/midp/nj_mascot_commands.inc" mascot_commands)
 adapt_builtin(midp/nj_lib_mascot
+    # Reuse the VM field memo. Only a direct owner hit can bypass
+    # the receiver walk, since a subclass may shadow an inherited field.
+    "    (void)vm;
+    return o && o->cls ? nj_field_lookup_in(o->cls, name, desc, 0) : NULL;"
+    [=[    if (!o || !o->cls) return NULL;
+    nj_u4 key = (nj_u4)(uintptr_t)name ^ ((nj_u4)(uintptr_t)o->cls >> 4);
+    nj_field **slot = &vm->fld_memo[key & (NJ_FIELD_CACHE_SLOTS - 1u)];
+    nj_field *field = *slot;
+    if (field && field->owner == o->cls && !(field->flags & NJ_ACC_STATIC) &&
+        !strcmp(field->name, name) && !strcmp(field->desc, desc)) return field;
+    field = nj_field_lookup_in(o->cls, name, desc, 0);
+    if (field) *slot = field;
+    return field;]=]
     "    for (i = 0; i < M3_NXF; i++) {
         m[i] = m3_get(vm, o, xf_name[i]);"
     [=[    nj_field **fields = android_affine_fields(vm, o);
@@ -765,6 +815,36 @@ static const nj_builtin_method xf_methods[] = {
     [=[m3_set(vm,self,"_sx",w);m3_set(vm,self,"_sy",h);]=]
     [=[m3_set(vm,self,"_pw",w);m3_set(vm,self,"_ph",h);]=]
     [=[#include "nj_mascot_scene.inc"]=] "${mascot_scene}"
+    # A flush reads an immutable queue. Consecutive triangles often
+    # use the same texture. Retain its validated view only for this flush.
+    "    m3_order_sort(order,n,queue);"
+    [=[    nj_ref last_texture = NULL;
+    nj_mascot_texture view;
+    m3_order_sort(order,n,queue);]=]
+    "            raster_status=nj_mascot_raster_draw_accel(gfx.surf,x1,y1,x2,y2,v,&mat,"
+    [=[            if (tex && !(mat.flags & NJ_MR_ENVMAP) && !vm->port->gfx_raster) {
+                raster_status = NJ_MR_OK;
+                if (tex != last_texture) {
+                    raster_status = nj_mascot_texture_view(mat.texture, mat.texture_len, &view);
+                    if (raster_status == NJ_MR_OK && !(view.flags & NJ_MR_TEX_MODEL))
+                        raster_status = NJ_MR_ERR_ARG;
+                    last_texture = tex;
+                }
+                if (raster_status == NJ_MR_OK)
+                    nj_mascot_raster_triangle(gfx.surf,x1,y1,x2,y2,v,mat.color,
+                                              &view,NULL,mat.flags,blend,mat.toon);
+            } else raster_status=nj_mascot_raster_draw_accel(gfx.surf,x1,y1,x2,y2,v,&mat,]=]
+    # Only depth clipping needs a writable copy of the three vertices.
+    "    initial[0]=*a; initial[1]=*b; initial[2]=*c;" ""
+    "        n=m3_clip_attributes(initial,3,sc->near_z,1,nearv);"
+    "        initial[0]=*a; initial[1]=*b; initial[2]=*c;
+        n=m3_clip_attributes(initial,3,sc->near_z,1,nearv);"
+    "        p=farv;
+    }"
+    "        p=farv;
+    } else {
+        return m3_queue(sc,a,b,c,3,mat,color,tex,sort_z);
+    }"
     [=[static void m3_order_sort(nj_u4 *order, nj_u4 n, const m3_qprim *q)
 {]=]
     [=[// Stable byte passes preserve submission order for equal depths. Flipping
@@ -816,16 +896,17 @@ static void m3_order_sort(nj_u4 *order, nj_u4 n, const m3_qprim *q)
     "    sc->vm = vm; sc->self = self;"
     [=[    sc->vm = vm; sc->self = self;
     sc->count_field = m3_field(vm, self, "_count", "I");
+    if (!sc->count_field) return 0;
     sc->queue_data = m3_ref(vm, self, "_queue", "[B");]=]
     [=[(nj_u4)m3_get(vm, sc->self, "_count")]=]
-    "(nj_u4)nj_iget(vm, sc->self, sc->count_field)"
+    "(nj_u4)nj_field_read_int_fast(vm, sc->self, sc->count_field)"
     [=[    data = m3_buffer(vm, sc->self, "_queue", "[B", "B", (count+1u)*(nj_u4)sizeof(q));]=]
     [=[    nj_u4 needed = (count+1u)*(nj_u4)sizeof(q);
     if (nj_array_length(sc->queue_data) < needed)
         sc->queue_data = m3_buffer(vm, sc->self, "_queue", "[B", "B", needed);
     data = sc->queue_data;]=]
     [=[m3_set(vm, sc->self, "_count", (nj_s4)count+1);]=]
-    "nj_iput(vm, sc->self, sc->count_field, (nj_s4)count+1);"
+    "nj_field_write_int_fast(vm, sc->self, sc->count_field, (nj_s4)count+1);"
 
     [=[nj_u4 near_scale=sc->perspective?(nj_u4)sc->near_z:1u;]=]
     [=[nj_u4 near_scale=sc->perspective?(nj_u4)sc->near_z:1u;

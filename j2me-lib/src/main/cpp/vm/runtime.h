@@ -35,6 +35,7 @@ typedef struct {
     nj_field *vector_count, *vector_data;
     nj_class *affine_class;
     nj_field *affine_fields[12];
+    nj_field *mesh_fields[80];
     nj_class *reference_class;
     int marked_reference;
 } Runtime;
