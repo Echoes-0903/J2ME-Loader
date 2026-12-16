@@ -17,6 +17,18 @@ typedef struct {
     struct M3gGpu *gpu;
     int gpu_disabled;
     nj_ref gpu_canvas;
+    struct MascotGpu {
+        unsigned program, buffer, vao;
+        int fetch, disabled, capacity, size_location;
+        nj_u8 last_flush;
+        int heavy_hud;
+        nj_s4 *segments;
+        struct MascotAtlas {
+            unsigned texture;
+            int height;
+            nj_u1 *pixels;
+        } atlases[2];
+    } mascot;
     int rendering;
     nj_vm *vm;
     nj_app *app;

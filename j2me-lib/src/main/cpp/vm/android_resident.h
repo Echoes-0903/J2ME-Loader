@@ -2,10 +2,20 @@
 
 #include <android/log.h>
 
-static int android_stage_color(nj_gles2 *s, const nj_surface *surf, int x, int y, int w, int h) {
-    nj_gfx_blit src = {.pixels = surf->pixels, .stride = surf->stride, .format = surf->format,
-                       .sx = x, .sy = y, .width = w, .height = h, .rop = NJ_ROP_SET};
-    return stage_blit(s->upload, &src);
+// ARGB is stored as BGRA bytes on Android. The upload buffer never
+// aliases the Canvas. Keep each row independent of its source stride.
+static void android_stage_color(nj_gles2 *s, const nj_surface *surf, int x, int y, int w, int h) {
+    nj_u1 *restrict dst = s->upload;
+    for (int j = 0; j < h; ++j) {
+        const nj_u1 *src = (const nj_u1 *)surf->pixels + (size_t)(y+j)*surf->stride + x*4;
+        for (int i = 0; i < w; ++i) {
+            dst[4*i] = src[4*i+2];
+            dst[4*i+1] = src[4*i+1];
+            dst[4*i+2] = src[4*i];
+            dst[4*i+3] = src[4*i+3];
+        }
+        dst += w*4;
+    }
 }
 
 // A zero key seeds the far plane. Avoid a texture upload and depth shader
@@ -96,6 +106,33 @@ int android_keep(nj_gles2 *s, nj_surface *canvas, nj_u4 *submitted) {
     s->tri_session_depth = NULL;
     *submitted = s->tri_session_triangles;
     return 1;
+}
+
+// The same full-size colour attachment can receive consecutive Mascot flushes.
+int android_mascot_bind(nj_gles2 *s, nj_surface *canvas, int reuse) {
+    if (!reuse) {
+        nj_gfx_triangles_session session = {.version = NJ_GFX_TRIANGLES_SESSION_VERSION,
+            .surface = canvas, .width = canvas->width, .height = canvas->height};
+        s->discard_depth = 1;
+        int result = nj_gles2_triangles_begin(s, &session);
+        s->discard_depth = 0;
+        if (result != NJ_GFX_ACCEL_DONE) return 0;
+        s->tri_session_have = 1;
+        s->tri_session_cx1 = canvas->width;
+        s->tri_session_cy1 = canvas->height;
+    } else if (!s->tri_session || s->tri_session_w != canvas->width ||
+               s->tri_session_h != canvas->height) return 0;
+    // Mascot may start the next frame with a partial draw. Keep the
+    // Canvas writable without reading the previously presented LCD.
+    s->opaque = 0;
+    frame_neutral(s);
+    s->gl.BindFramebuffer(GL_FRAMEBUFFER, s->framebuffer);
+    s->gl.Viewport(0, 0, canvas->width, canvas->height);
+    return 1;
+}
+
+unsigned android_shader(nj_gles2 *s, unsigned type, const char *src) {
+    return shader(s, type, src);
 }
 
 int android_covers(nj_gles2 *s, int x, int y, int right, int bottom) {
@@ -202,8 +239,8 @@ static int android_strip(nj_gles2 *s, int x, int y, int w, int h, int reuse) {
             --h;
     }
     size_t bytes = row * (h - first);
-    if (!reserve(&s->upload, &s->upload_size, bytes) ||
-        !android_stage_color(s, canvas, x, y + first, w, h - first)) return 0;
+    if (!reserve(&s->upload, &s->upload_size, bytes)) return 0;
+    android_stage_color(s, canvas, x, y + first, w, h - first);
     s->gl.TexSubImage2D(GL_TEXTURE_2D, 0, x, y + first, w, h - first, GL_RGBA, GL_UNSIGNED_BYTE, s->upload);
     for (int i = first; i < h; ++i)
         memcpy(last + i * pitch, src + (size_t)i * canvas->stride, row);
@@ -262,10 +299,14 @@ int android_read_screen(nj_gles2 *s) { return frame_commit(s, &s->frame[0]); }
 
 // Use the VM's font metrics and coverage rasterizer. A white glyph on
 // black yields the alpha mask for a single coloured overlay.
+void android_text_band(const nj_font *, const nj_u2 *, int, int, int, int *, int *);
+
 int android_glyphs(nj_gles2 *s, nj_gfx *g, const nj_u2 *text, int len, int x, int y, int anchor) {
     int w = g->clip_w, h = g->clip_h, left = g->clip_x, top = g->clip_y;
     if (w <= 0 || h <= 0) return 1;
     if (g->use_xor || (g->color >> 24) != 255 || !target_ok(g, left, top, w, h)) return -1;
+    android_text_band(g->font, text, len, (int)((nj_s8)y + g->translate_y), anchor, &top, &h);
+    if (h <= 0) return 1;
     // A full-screen clip can still contain a small label over the viewport.
     // Let the actual glyph bounds decide which parts need GPU and CPU drawing.
     if (left >= s->tri_session_x + s->tri_session_w || top >= s->tri_session_y + s->tri_session_h ||
@@ -284,9 +325,14 @@ int android_glyphs(nj_gles2 *s, nj_gfx *g, const nj_u2 *text, int len, int x, in
     glyph.translate_y = (int)((nj_s8)g->translate_y - top);
     nj_gfx_draw_text(&glyph, text, len, x, y, anchor);
     int x0 = w, y0 = h, x1 = 0, y1 = 0;
-    for (int j = 0; j < h; ++j)
+    for (int j = 0; j < h; ++j) {
+        // Most rows in a full-screen clip contain no glyph pixels.
+        nj_u4 *row = mask + (size_t)j * w;
+        nj_u4 bits = 0;
+        for (int i = 0; i < w; ++i) bits |= row[i];
+        if (!bits) continue;
         for (int i = 0; i < w; ++i) {
-            nj_u4 *pixel = mask + (size_t)j * w + i;
+            nj_u4 *pixel = row + i;
             if (!(*pixel & 255)) {
                 *pixel = 0;
                 continue;
@@ -297,6 +343,7 @@ int android_glyphs(nj_gles2 *s, nj_gfx *g, const nj_u2 *text, int len, int x, in
             if (i >= x1) x1 = i + 1;
             if (j >= y1) y1 = j + 1;
         }
+    }
     if (!x1) return 1;
     nj_gfx_blit b = {.pixels = (const nj_u1 *)mask,
                      .stride = w * 4,

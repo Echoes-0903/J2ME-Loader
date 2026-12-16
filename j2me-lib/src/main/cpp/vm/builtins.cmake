@@ -50,6 +50,14 @@ void nj_midp_present(nj_vm *vm)]=]
     # Graphics state setters never read or write pixels. Keep the journal
     # resident through clip, colour and transform changes.
     "static int gfx_load(nj_vm *vm," "static int gfx_load_state(nj_vm *vm,"
+    "int nj_midp_gfx_load(nj_vm *vm,"
+    [=[int android_mascot_load(nj_vm *vm, nj_ref obj, nj_gfx *g, nj_surface *scratch)
+{
+    if (((Runtime *)vm->port->ud)->gpu_canvas) return gfx_load_state(vm, obj, g, scratch);
+    return gfx_load(vm, obj, g, scratch);
+}
+
+int nj_midp_gfx_load(nj_vm *vm,]=]
     "    /* A deferred Graphics3D batch may still be queued for this very surface;
      * any Graphics call can draw over it or read it back. */" ""
     "    nj_m3g_flush_why(vm, NJ_M3G_FLUSH_GFX);" ""
@@ -388,6 +396,27 @@ static int triangles_run(]=]
                 break;
             }
         }]=]
+    # Reset at every pass. Texture changes still bind the actual slot
+    # and its filter. Reuse only the remaining program and blend state.
+    "    s->gl.Uniform1i(t->textured,m->texture!=NULL);" ""
+    "static void triangle_material(nj_gles2 *s,const nj_gfx_triangle_cmd *m,GLuint tex,int depth_pass)"
+    "static void triangle_material(nj_gles2 *s,const nj_gfx_triangle_cmd *m,GLuint tex,int depth_pass,
+                              const nj_gfx_triangle_cmd *prev)"
+    "    int sharp = m->filter == NJ_GFX_FILTER_SHARP;"
+    [=[    if (prev && prev->texture && m->texture) {
+        nj_gfx_triangle_cmd state = *prev;
+        state.texture = m->texture;
+        if (m->filter != NJ_GFX_FILTER_SHARP) {
+            state.texture_width = m->texture_width;
+            state.texture_height = m->texture_height;
+        }
+        if (triangle_same(m, &state)) return;
+    }
+    s->gl.Uniform1i(t->textured,m->texture!=NULL);
+    int sharp = m->filter == NJ_GFX_FILTER_SHARP;]=]
+    "        s->gl.Uniform1i(t->pass,pass);"
+    "        const nj_gfx_triangle_cmd *prev = NULL;
+        s->gl.Uniform1i(t->pass,pass);"
     # A replace blend can make the LCD translucent. Keep the original
     # force-opaque copy when we cannot prove the attachment is opaque.
     "            out->color[3]=(GLfloat)(v->color>>24)/255.0f;"
@@ -397,7 +426,8 @@ static int triangles_run(]=]
     [=[                if (s->opaque && m->alpha_write && m->blend == 68 && m->alpha_threshold < 255 &&
                     m->texture && m->texture_function != 226 && !t->slot_storage[indices[flat]].opaque)
                     s->opaque = 0;
-                triangle_material(s,m,m->texture?t->textures[indices[flat]]:0,pass);]=]
+                triangle_material(s,m,m->texture?t->textures[indices[flat]]:0,pass,prev);
+                prev = m;]=]
     "    *nviews=n;return clean_errors(s);" [=[    *nviews=n;
     t->texels_valid = clean_errors(s);
     return t->texels_valid;]=]
@@ -409,7 +439,7 @@ static int triangles_run(]=]
     "        for(i=0;i<(nj_u4)(y1-y0);++i)for(j=0;j<(nj_u4)(x1-x0);++j) {
             nj_u4 c=nj_surface_get(surf,x0+(int)j,y0+(int)i);"
     [=[        if (surf->format == NJ_PIXFMT_ARGB8888) {
-            if (!android_stage_color(s, surf, x0, y0, x1-x0, y1-y0)) goto finish;
+            android_stage_color(s, surf, x0, y0, x1-x0, y1-y0);
         } else for(i=0;i<(nj_u4)(y1-y0);++i)for(j=0;j<(nj_u4)(x1-x0);++j) {
             nj_u4 c=nj_surface_get(surf,x0+(int)j,y0+(int)i);]=]
     "    for(i=0;i<(nj_u4)h;++i)for(j=0;j<(nj_u4)w;++j) {
@@ -418,9 +448,24 @@ static int triangles_run(]=]
     if (surf->format == NJ_PIXFMT_ARGB8888) {
         if (s->discard_depth && android_solid_clear(s, surf, x, y, w, h, depth, stride))
             return clean_errors(s) && current(s);
-        if (!android_stage_color(s, surf, x, y, w, h)) return 0;
+        android_stage_color(s, surf, x, y, w, h);
     } else for(i=0;i<(nj_u4)h;++i)for(j=0;j<(nj_u4)w;++j) {
         nj_u4 c=nj_surface_get(surf,x+(int)j,y+(int)i);]=]
+    # Session depth keys are big-endian RGBA, with a possibly padded input.
+    [=[    for(i=0;i<(nj_u4)h;++i)for(j=0;j<(nj_u4)w;++j) {
+        nj_u4 key=depth?(nj_u4)depth[(size_t)(y+(int)i)*(size_t)stride+
+                                    (size_t)(x+(int)j)]:0;
+        pack_key(s->upload+((size_t)i*(size_t)w+(size_t)j)*4u,key);
+    }]=]
+    [=[    if (!depth) memset(s->upload, 0, (size_t)w*h*4);
+    else for (int row = 0; row < h; ++row) {
+        const nj_s4 *src = depth + (size_t)(y+row)*stride + x;
+        nj_u1 *restrict dst = s->upload + (size_t)row*w*4;
+        for (int col = 0; col < w; ++col) {
+            nj_u4 key = __builtin_bswap32((nj_u4)src[col]);
+            memcpy(dst+4*col, &key, sizeof(key));
+        }
+    }]=]
     # Only releaseTarget starts a session. Intermediate flushes still use
     # the two-pass stateless path when software needs the depth values.
     "    if(!s->tri_session_fbo) {" "    if (!s->discard_depth) {
@@ -706,6 +751,43 @@ static const nj_u4 nj_crc_nibble[16] = {]=]
 # Independent palette loads can overlap on ARM64. Keep the original
 # fixed-point address calculation and scalar tail for short rows.
 adapt_builtin(midp/nj_mascot_raster
+    # Capture the original clipped, rounded edges before walking any pixels.
+    "typedef struct mr_coverage {" "typedef struct mr_coverage {
+    nj_s4 *segments;
+    int palette;"
+    "    if (has_tex || smooth || env_smooth) {
+        subpixel = 1;
+    }
+
+    for (y = y_start;"
+    [=[    if (has_tex || smooth || env_smooth) {
+        subpixel = 1;
+    }
+    if (st->coverage && st->coverage->segments) {
+        mr_coverage *c = st->coverage;
+        nj_s4 *out = c->segments + 20*c->any++;
+        nj_s4 info = has_tex ? t_wbit | ((key_idx == 0) << 4) | (tex_shaded << 5) : 0;
+        nj_s4 segment[20] = {
+            x, dx, x2, dx2, y_start, y_end, mr_flat_color(st->color, st->flat_shade), blend,
+            u, v, smooth ? s : st->flat_shade, c->palette, du, dv, ds, info,
+            du_row, dv_row, ds_row, t_mask
+        };
+        memcpy(out, segment, sizeof(segment));
+        return;
+    }
+
+    for (y = y_start;]=]
+    "void nj_mascot_raster_triangle(nj_surface *dst,"
+    [=[int android_mascot_edges(nj_surface *dst, int x1, int y1, int x2, int y2,
+                         const nj_mascot_vertex *v, nj_u4 color, const nj_mascot_texture *tex,
+                         int flags, int blend, int palette, nj_s4 *segments)
+{
+    mr_coverage capture = {.segments=segments, .palette=palette};
+    mr_triangle(dst, x1, y1, x2, y2, v, color, tex, NULL, flags, blend, 0, &capture);
+    return capture.any;
+}
+
+void nj_mascot_raster_triangle(nj_surface *dst,]=]
     [=[    if (has_tex || smooth || env_smooth) {
         subpixel = 1;
     }]=]
@@ -815,12 +897,25 @@ static const nj_builtin_method xf_methods[] = {
     [=[m3_set(vm,self,"_sx",w);m3_set(vm,self,"_sy",h);]=]
     [=[m3_set(vm,self,"_pw",w);m3_set(vm,self,"_ph",h);]=]
     [=[#include "nj_mascot_scene.inc"]=] "${mascot_scene}"
+    "nj_midp_gfx_load(" "android_mascot_load("
+    "NJFN(mascot_scene_flush)"
+    [=[#include "android_mascot_gpu.h"
+NJFN(mascot_scene_flush)]=]
+    "static int m3_scene_setup("
+    "int android_mascot_load(nj_vm *, nj_ref, nj_gfx *, nj_surface *);
+static int m3_scene_setup("
     # A flush reads an immutable queue. Consecutive triangles often
     # use the same texture. Retain its validated view only for this flush.
     "    m3_order_sort(order,n,queue);"
     [=[    nj_ref last_texture = NULL;
     nj_mascot_texture view;
-    m3_order_sort(order,n,queue);]=]
+    m3_order_sort(order,n,queue);
+    if (!hd && android_mascot_draw(vm, gfx.surf, x1, y1, x2, y2, queue, order, n, refs)) {
+        vm->tris += n;
+        m3_scene_reset(vm,self);
+        return NJ_OK;
+    }
+    android_observe(vm);]=]
     "            raster_status=nj_mascot_raster_draw_accel(gfx.surf,x1,y1,x2,y2,v,&mat,"
     [=[            if (tex && !(mat.flags & NJ_MR_ENVMAP) && !vm->port->gfx_raster) {
                 raster_status = NJ_MR_OK;
@@ -980,6 +1075,49 @@ static void nj_gc_mark_object(nj_vm *vm, nj_object *o);]=]
     nj_gc_mark_roots(vm);
     if (runtime->gpu_canvas) nj_gc_mark_ref(vm, runtime->gpu_canvas);
     if (runtime->marked_reference) nj_gc_clear_weak(vm);]=])
+
+# Restrict LCDUI's temporary text mask to the actual font rows, including
+# fallback glyphs and underlines. Reuse the same baseline as nj_gfx_draw_text.
+adapt_builtin(gfx/nj_text
+    "void nj_gfx_draw_text(nj_gfx *g,"
+    [=[static int android_baseline(const nj_font *f, int y, int vert)
+{
+    if (vert & NJ_ANCHOR_TOP) return y + f->ascent;
+    if (vert & NJ_ANCHOR_BOTTOM) return y - f->descent;
+    if (vert & NJ_ANCHOR_VCENTER) return y + (f->ascent - f->descent) / 2;
+    return y;
+}
+
+void android_text_band(const nj_font *f, const nj_u2 *s, int len, int y, int anchor,
+                       int *top, int *height)
+{
+    if (!f || !s || len <= 0) return;
+    int base = android_baseline(f, y, anchor);
+    int low = base, high = base + ((f->style & NJ_FONT_STYLE_UNDERLINED) ? 2 : 0);
+    for (int i = 0; i < len; ++i) {
+        glyph gl;
+        glyph_lookup(f, s[i], &gl, 0);
+        if (!gl.bits) continue;
+        int start = base - gl.ascent;
+        if (start < low) low = start;
+        if (start + gl.h > high) high = start + gl.h;
+    }
+    if (high > *top + *height) high = *top + *height;
+    if (low > *top) *top = low;
+    *height = high - *top;
+}
+
+void nj_gfx_draw_text(nj_gfx *g,]=]
+    [=[    if (vert & NJ_ANCHOR_TOP) {
+        baseline = y + f->ascent;
+    } else if (vert & NJ_ANCHOR_BOTTOM) {
+        baseline = y - f->descent;
+    } else if (vert & NJ_ANCHOR_VCENTER) {
+        baseline = y + (f->ascent - f->descent) / 2;
+    } else {
+        baseline = y;               /* BASELINE, and the default */
+    }]=]
+    "    baseline = android_baseline(f, y, vert);")
 
 adapt_builtin(gfx/nj_gfx
     "#define NJ_GFX_BLIT_GROUP 8" [=[#include "android_blit.h"

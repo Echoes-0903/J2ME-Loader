@@ -41,6 +41,9 @@ static void m3g_destroy(Runtime *rt) {
     }
     if (g->surface) eglDestroySurface(g->display, g->surface);
     if (g->display) eglTerminate(g->display);
+    free(rt->mascot.segments);
+    for (int i = 0; i < 2; ++i) free(rt->mascot.atlases[i].pixels);
+    memset(&rt->mascot, 0, sizeof(rt->mascot));
     free(g);
     rt->gpu = NULL;
     rt->gpu_canvas = NULL;
@@ -175,11 +178,18 @@ static int canvas_fill(void *ud, const nj_gfx *gfx, int x, int y, int w, int h) 
     return drawn > 0 ? NJ_GFX_ACCEL_DONE : NJ_GFX_ACCEL_DECLINE;
 }
 
+// A dense menu costs more in separate GL overlays than in software.
+// Observe once at the transition, and resume batching after a light HUD.
+static int mascot_heavy_hud(Runtime *rt) {
+    return rt->mascot.last_flush && rt->vm->gfx_calls - rt->mascot.last_flush > 24;
+}
+
 void android_accelerate(nj_vm *vm, nj_gfx *gfx) {
     static const nj_gfx_accel accel = {NJ_GFX_ACCEL_VERSION, canvas_fill, sprite};
     Runtime *rt = vm->port->ud;
     // Drawing after a swap must not overwrite the completed LCD.
-    if (rt->rendering && !rt->gpu->promoted && gfx->surf->pixels == rt->gpu->canvas.pixels && bind_gpu(rt->gpu))
+    if (rt->rendering && !rt->gpu->promoted && !mascot_heavy_hud(rt) &&
+        gfx->surf->pixels == rt->gpu->canvas.pixels && bind_gpu(rt->gpu))
         nj_gfx_set_accel(gfx, &accel, rt);
     else
         android_observe(vm);
@@ -259,7 +269,39 @@ void android_m3g_release(nj_vm *vm) {
     rt->port.gfx_triangles_list_trusted = nj_gles2_triangles_list_trusted;
 }
 
+int android_mascot_bind(nj_gles2 *, nj_surface *, int);
+
+nj_gles2 *android_mascot_context(nj_vm *vm, nj_surface *dst) {
+    Runtime *rt = vm->port->ud;
+    if (!rt->rendering || !vm->paint_active || rt->gpu_disabled ||
+        dst->format != NJ_PIXFMT_ARGB8888 || dst->width != vm->screen.width ||
+        dst->height != vm->screen.height) return NULL;
+    nj_ref buf = android_canvas(vm);
+    nj_surface canvas;
+    if (!buf || !nj_midp_surface(vm, buf, &canvas) || canvas.pixels != dst->pixels) return NULL;
+    if (!rt->port.gfx_triangles) android_m3g_begin(vm);
+    M3gGpu *g = rt->gpu;
+    if (!g || !rt->port.gfx_triangles || g->cpu_only || g->failed) return NULL;
+    if (rt->gpu_canvas && (rt->gpu_canvas != buf || g->promoted)) android_observe(vm);
+    g->canvas = canvas;
+    return g->backend;
+}
+
+int android_mascot_target(nj_vm *vm) {
+    Runtime *rt = vm->port->ud;
+    M3gGpu *g = rt->gpu;
+    if (!android_mascot_bind(g->backend, &g->canvas, !!rt->gpu_canvas)) return 0;
+    rt->gpu_canvas = android_canvas(vm);
+    g->promoted = 0;
+    g->changed = 1;
+    return 1;
+}
+
 static void m3g_end(Runtime *rt) {
+    if (rt->mascot.last_flush) {
+        rt->mascot.heavy_hud = mascot_heavy_hud(rt);
+        rt->mascot.last_flush = 0;
+    }
     nj_port *p = &rt->port;
     if (p->gfx_triangles) nj_m3g_flush_why(rt->vm, NJ_M3G_FLUSH_PRESENT);
     p->gfx_triangles = NULL;

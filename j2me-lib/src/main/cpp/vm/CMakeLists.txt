@@ -36,7 +36,7 @@ target_compile_definitions(j2me_vm PRIVATE NJ_PIXFMT=2 NJ_ENABLE_JIT=1 NJ_ENABLE
     NJ_ENABLE_MIDI=0 NJ_ENABLE_GFX_ACCEL=1 NJ_ENABLE_M3G=1 NJ_ENABLE_MASCOT=1)
 target_compile_options(j2me_vm PRIVATE -fvisibility=hidden)
 target_link_options(j2me_vm PRIVATE -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384)
-target_link_libraries(j2me_vm PRIVATE log m z EGL GLESv2)
+target_link_libraries(j2me_vm PRIVATE log m z EGL GLESv3)
 
 configure_file("${lz4_SOURCE_DIR}/lib/LICENSE" "${J2ME_LICENSE_DIR}/LZ4-BSD-2-Clause.txt" COPYONLY)
 configure_file("${oaknut_SOURCE_DIR}/LICENSE" "${J2ME_LICENSE_DIR}/Oaknut-MIT.txt" COPYONLY)
