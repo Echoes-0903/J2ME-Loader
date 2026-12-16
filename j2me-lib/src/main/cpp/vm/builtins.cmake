@@ -1109,6 +1109,17 @@ NJFN(thread_sleep)]=]
     return NJ_OK;]=]
     [=[    return interrupt_thread(vm, NJ_THIS(args));]=])
 
+# A synchronous Java callback cannot yield its native caller across frames.
+# Leave time for it to return before the frame watchdog expires. Ordinary
+# scheduled threads and monitor waits keep their original deadlines.
+adapt_builtin(core/nj_vm
+    "            int stop_requested = 0;"
+    [=[            int stop_requested = 0;
+            if (vm->in_frame && th->state == NJ_THREAD_SLEEPING &&
+                vm->halt_at_ms > start + 250 && th->wake_at_ms >= vm->halt_at_ms) {
+                th->wake_at_ms = vm->halt_at_ms - 250;
+            }]=])
+
 adapt_builtin(core/nj_thread
     # A -> B -> A reuses A's existing slot. Exiting the inner A only
     # decrements recursion and does not release the outer monitor.
