@@ -79,6 +79,7 @@ int android_compile_method(nj_vm *vm, const nj_method *m, nj_u1 *bytes,
             if (!s.block.loop) memset(refs, 0, sizeof(refs));
         }
         ir->op = op;
+        if (i != s.n && b->receiver_id >= 0) return 0; // Virtual guards require the block emitter.
         if (i != s.n) ir->cost = android_cost(b);
         if (op == ret) {
             if (depth != (ret != 0xb1)) return 0;

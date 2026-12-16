@@ -103,10 +103,27 @@ static int android_instance(nj_vm *vm, const nj_method *caller, unsigned index, 
     if (!entry || entry->kind != NJ_LINK_METHOD_INST) return 0;
     int direct = b->op == 0xb7;
     const nj_method *m = direct ? entry->target : entry->ic_target;
-    if (!m || !m->code || m->handler_count || m->owner->state != NJ_CLASS_READY ||
-        (m->flags & (NJ_ACC_STATIC | NJ_ACC_SYNCHRONIZED | NJ_ACC_NATIVE))) return 0;
+    if (!m || m->handler_count || m->owner->state != NJ_CLASS_READY ||
+        (m->flags & (NJ_ACC_STATIC | NJ_ACC_SYNCHRONIZED))) return 0;
     if (direct && (!(m->flags & NJ_ACC_PRIVATE) || m->owner != caller->owner)) return 0;
     if (!direct && (!entry->recv_cls || entry->recv_cls->id > 4095)) return 0;
+    if (!m->code || (m->flags & NJ_ACC_NATIVE)) {
+        // Match the resolved implementation, never just a class or method name.
+        // Native calls cost one bytecode. Keep the receiver guard on both forms.
+        Runtime *rt = vm->port->ud;
+        if (direct || !m->native || !rt->vector_count || !rt->vector_data) return 0;
+        int at = m->native == rt->vector_at;
+        if (!at && m->native != rt->vector_size) return 0;
+        b->op = at ? 0x32 : 0xb4;
+        b->length = 3;
+        b->need = at ? 2 : 1;
+        b->change = at ? -1 : 0;
+        b->guarding = 1;
+        b->receiver_id = entry->recv_cls->id;
+        b->field = rt->vector_count;
+        if (at) b->vector_data_offset = rt->vector_data->offset;
+        return 1;
+    }
 
     const nj_u1 *c = m->code;
     int put = m->code_len == 6 && c[0] == 0x2a && c[2] == 0xb5 && c[5] == 0xb1;

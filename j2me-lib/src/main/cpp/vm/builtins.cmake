@@ -961,14 +961,34 @@ static nj_status android_sprite(nj_vm *vm, nj_ref self, nj_ref gobj,
         batch.surf = NULL;
         gv[0].r = gobj;]=])
 
+# Resolve Vector metadata lazily, once per VM. Restores create a fresh Runtime.
+adapt_builtin(midp/nj_lib_util
+    [=[#include "nj_internal.h"]=] [=[#include "nj_internal.h"
+#include "runtime.h"]=]
+    "{ return fld(vm, V_CLS, V_NAME, V_DESC); }"
+    [=[{
+    Runtime *rt = vm->port->ud;
+    if (!rt->vector_data) rt->vector_data = fld(vm, V_CLS, V_NAME, V_DESC);
+    return rt->vector_data;
+}]=]
+    [=[{ return fld(vm, V_CLS, "elementCount", "I"); }]=]
+    [=[{
+    Runtime *rt = vm->port->ud;
+    if (!rt->vector_count) rt->vector_count = fld(vm, V_CLS, "elementCount", "I");
+    return rt->vector_count;
+}]=])
+
 adapt_builtin(core/nj_interp
-    # Keep native frame publication, GC roots and monitor handling in the
-    # original helpers, but avoid two nested calls on every bound native.
+    # Only known non-allocating byte stream operations can skip a native frame.
+    "    memset(ret, 0, 2u * sizeof(nj_value));"
+    [=[    memset(ret, 0, 2u * sizeof(nj_value));
+    if (target->native && android_stream(vm, th, target, argbase, total, ret)) return NJ_OK;]=]
     "static nj_status interp_invoke(" "static inline __attribute__((always_inline)) nj_status interp_invoke("
     "nj_status nj_invoke_native(" "__attribute__((always_inline)) nj_status nj_invoke_native("
     [=[#include "nj_internal.h"]=]
     [=[#include "nj_internal.h"
 #include "runtime.h"
+#include "android_stream.h"
 int android_push_java(nj_vm *, nj_thread *, nj_method *, nj_u2, nj_value **, nj_u4 *);]=]
     # Keep the existing monomorphic hit path. Exchange the two receiver
     # entries on a secondary hit, after the normal object validity checks.
@@ -1277,7 +1297,7 @@ adapt_builtin(core/nj_jit_arm64
             }
         }]=]
     "        if (a64_is_fp(&b)) s->fp_used = 1;"
-    "        if (b.callee_insns) s->inlined = 1;
+    "        if (b.callee_insns || b.receiver_id >= 0) s->inlined = 1;
         if (a64_is_fp(&b)) s->fp_used = 1;"
     "    if (n == 0u) return 0;"
     "    if (n == 0u || (trace && (pos != end || loop))) return 0;"
@@ -1297,7 +1317,8 @@ adapt_builtin(core/nj_jit_arm64
     unsigned callee_insns;
     int index_mask;
     int bounds_checked;
-    int receiver_id, alt_receiver_id;"
+    int receiver_id, alt_receiver_id;
+    int vector_data_offset;"
     "static int a64_decode(nj_vm"
     [=[#include "android_chain.h"
 #include "android_jit.h"
@@ -1307,7 +1328,8 @@ static int a64_decode(nj_vm]=]
     b->callee_insns = 0u;
     b->index_mask = -1;
     b->bounds_checked = 0;
-    b->receiver_id = b->alt_receiver_id = -1;"
+    b->receiver_id = b->alt_receiver_id = -1;
+    b->vector_data_offset = 0;"
     "    case 0x00: return 1;"
     [=[    case 0xb6: case 0xb7:
         return left >= 3 && android_instance(vm, m, ((unsigned)code[1] << 8) | code[2], b);
@@ -1512,7 +1534,16 @@ int nj_arm64_compile(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u1 *buf,]=]
     [=[case 0x2e: { /* iaload: index, array -> value */
         a64_load(w, A64_T0, A64_SP_ARG, top - 16, 1);]=]
     [=[case 0x2e: { /* iaload: index, array -> value */
-        if (b->field) {
+        if (b->vector_data_offset) {
+            // elementAt must check the logical count before the backing array capacity.
+            a64_load(w, A64_T0, A64_SP_ARG, top - 16, 1);
+            android_guard_receiver(w, b, fault);
+            a64_load(w, A64_T1, A64_SP_ARG, top - 8, 0);
+            a64_load(w, A64_T2, A64_T0, b->field->offset, 0);
+            a64_cmp_reg(w, A64_T1, A64_T2);
+            a64_bcond(w, 10u, fault); // signed index >= count, array guard rejects negative indices
+            a64_load(w, A64_T0, A64_T0, b->vector_data_offset, 1);
+        } else if (b->field) {
             a64_load(w, A64_T0, A64_VM, offsetof(nj_vm, statics), 1);
             a64_load(w, A64_T0, A64_T0, b->field->offset * A64_SLOT_BYTES, 1);
         } else a64_load(w, A64_T0, A64_SP_ARG, top - 16, 1);]=]
@@ -1532,7 +1563,7 @@ int nj_arm64_compile(nj_vm *vm, const nj_method *m, nj_u4 pc, nj_u1 *buf,]=]
         a64_store(w, A64_T0, A64_SP_ARG, top - 16, 0);]=]
     [=[a64_mem_sized(w, A64_T0, A64_T2, 0, shift, 1, kind == NJ_ARRAY_T_BYTE || kind == NJ_ARRAY_T_SHORT);
         if (kind == NJ_ARRAY_T_BYTE) android_byte_result(w);
-        if (b->field) android_result(w, store, A64_T0, top - 8);
+        if (b->field && !b->vector_data_offset) android_result(w, store, A64_T0, top - 8);
         else a64_store(w, A64_T0, A64_SP_ARG, top - 16, kind == NJ_ARRAY_T_REF);]=]
     "a64_store(w, A64_T0, A64_SP_ARG, top - 8, 0);"
     "android_result(w, store, A64_T0, top - 8);"
